@@ -42,3 +42,6 @@ class LogManager:
     
     def get_latest_offset(self, topic):
         return self._registry.get_latest_offset(topic)
+    
+    def get_start_offset(self, topic):
+        return self._registry.get_start_offset(topic)

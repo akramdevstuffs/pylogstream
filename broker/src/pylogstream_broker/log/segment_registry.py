@@ -224,3 +224,12 @@ class SegmentRegistry:
             if(active_segment is None):
                 raise ValueError(f"Topic is empty {topic}")
             return active_segment.get_end_offset()
+    
+    def get_start_offset(self, topic:str):
+        with self._get_lock(topic):
+            if (self.__registry.get(topic) is None):
+                raise TopicDoesntExistsError(topic)
+            segment = self.__registry[topic][0]
+            if(segment is None):
+                raise ValueError(f"Topic is empty {topic}")
+            return segment.base_offset

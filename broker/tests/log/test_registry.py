@@ -273,3 +273,20 @@ def test_concurrent_listing(registry):
         for _ in range(100):
             futures.append(executor.submit(list_segments))
         concurrent.futures.wait(futures)
+    
+def test_get_start_offset(registry):
+    registry.create_segment('topic1', 0)
+    registry.advance_offset(registry.get_segment('topic1'), 100)
+    registry.create_segment('topic1', 100)
+    registry.advance_offset(registry.get_segment('topic1'), 100)
+
+    start_offset = registry.get_start_offset('topic1')
+    assert start_offset == 0
+
+    # Remove the first segment
+    registry.progress_state(registry.get_segment('topic1', 0), SegmentState.SEALED)
+    registry.progress_state(registry.get_segment('topic1', 0), SegmentState.EXPIRED)
+    registry.remove_segment(registry.get_segment('topic1', 0))
+
+    new_start_offset = registry.get_start_offset('topic1')
+    assert new_start_offset == 100
