@@ -28,7 +28,9 @@ class FetchOffsetCommand(Command):
 class PullCommand(Command):
     topic: str
     offset: int
-    size: int
+    min_size: int
+    max_size: int
+    max_wait: int
 
 @dataclass(slots=True)
 class SubscribeCommand(Command):

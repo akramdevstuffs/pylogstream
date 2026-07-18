@@ -12,6 +12,12 @@ class PingResponse(Response):
     pass
 
 @dataclass(slots=True)
+class NotTopicLeaderResponse(Response):
+    leader_id: str
+    leader_host: str
+    leader_port: int
+
+@dataclass(slots=True)
 class OffsetAckResponse(Response):
     topic: str
     offset: int
@@ -40,23 +46,21 @@ class ResponseHeader(Response):
 @dataclass(slots=True)
 class MessageResponseHeader(ResponseHeader):
     topic: str
-    length: int
+    payload_size: int
+    high_watermark: int
+    log_start_offset: int
 
 @dataclass(slots=True)
-class MessageResponse(Response):
-    topic: str
+class MessageResponse(MessageResponseHeader):
     payload: bytes
 
 @dataclass(slots=True)
-class FileResponse(Response):
-    topic: str
+class FileResponse(MessageResponseHeader):
     file_path: str
     offset: int
-    length: int
 
 @dataclass(slots=True)
-class MmapResponse(Response):
-    topic: str
+class MmapResponse(MessageResponseHeader):
     buffer: memoryview
 
 class ReplicaResponse(Response):

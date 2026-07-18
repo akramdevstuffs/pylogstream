@@ -72,7 +72,7 @@ def encode_response(resp:Response):
     
     if isinstance(resp, MessageResponse):
 
-        header += f"MSG {resp.topic} {len(resp.payload)}".encode()
+        header += f"MSG {resp.topic} {resp.payload_size} {resp.log_start_offset} {resp.high_watermark}".encode()
         return EncodedFrame(
             header=encode_frame(header),
             payload=resp.payload
@@ -80,19 +80,19 @@ def encode_response(resp:Response):
     
     if isinstance(resp, FileResponse):
 
-        header += f"MSG {resp.topic} {resp.length}".encode()
+        header += f"MSG {resp.topic} {resp.payload_size} {resp.log_start_offset} {resp.high_watermark}".encode()
 
         return EncodedFrame(
             header=encode_frame(header),
             payload=None,
             file_path=resp.file_path,
             offset=resp.offset,
-            length=resp.length
+            length=resp.payload_size
         )
 
     if isinstance(resp, MmapResponse):
 
-        header += f"MSG {resp.topic} {len(resp.buffer)}".encode()
+        header += f"MSG {resp.topic} {resp.payload_size} {resp.log_start_offset} {resp.high_watermark}".encode()
         payload = resp.buffer
 
         return EncodedFrame(
@@ -227,7 +227,7 @@ def encode_command(cmd: Command, checksum_enable: bool = True):
         )
 
     if isinstance(cmd, PullCommand):
-        header += f"PUL {cmd.topic} {cmd.offset} {cmd.size}".encode()
+        header += f"PUL {cmd.topic} {cmd.offset} {cmd.min_size} {cmd.max_size} {cmd.max_wait}".encode()
         return EncodedFrame(
             header=encode_frame(header),
             payload=None

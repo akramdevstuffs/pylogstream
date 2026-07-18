@@ -82,11 +82,13 @@ def _parse_command(data: bytes, checksum_enable=False):
 
     if cmd=="PUL":
         msg = data.decode()
-        parts = msg.split(" ", 3)
+        parts = msg.split(" ", 5)
         topic = parts[1]
         offset = parts[2]
-        size = parts[3]
-        return PullCommand(topic, int(offset), int(size))
+        min_size = parts[3]
+        max_size = parts[4]
+        max_wait = parts[5]
+        return PullCommand(topic, int(offset), int(min_size), int(max_size), int(max_wait))
     
     if cmd=="RFH":
         msg = data.decode()
@@ -178,11 +180,13 @@ def _parse_response(data: bytes) -> Response:
         return ErrorResponse(int(parts[1]), message)
 
     if cmd == "MSG":
-        parts = msg.split(" ", 2)
+        parts = msg.split(" ", 4)
         topic = parts[1]
         payload_len = int(parts[2])
+        log_start_offset = int(parts[3])
+        high_watermark = int(parts[4])
 
-        return MessageResponseHeader(topic, payload_len)
+        return MessageResponseHeader(topic, payload_len, high_watermark, log_start_offset)
     
     if cmd == "RPL":
         parts = msg.split(" ", 4)
