@@ -7,6 +7,7 @@ from pylogstream_protocol.error import (
 )  
 from pylogstream_protocol.framer import PREFIX_SIZE, decode_length
 from pylogstream_protocol.commands import (
+    Command,
     RegisterCommand,
     ClientIdCommand,
     SubscribeCommand,
@@ -16,10 +17,6 @@ from pylogstream_protocol.commands import (
     PublishCommand,
     PingCommand,
     ReplicaCommand,
-    ReplicaFetchCommand,
-    BrokerRegisterCommand,
-    ControllerPingCommand,
-    ISRChangeCommand
 )
 from pylogstream_protocol.response import (
     Response,
@@ -28,15 +25,10 @@ from pylogstream_protocol.response import (
     OffsetAckResponse,
     PubAckResponse,
     PingResponse,
+    MessageResponseHeader,
     MessageResponse,
     FileResponse,
     ErrorResponse,
-    MmapResponse,
-    ControllerResponse,
-    TopicMetaDataListResponse,
-    TopicMetaDataResponse,
-    TopicMetaDataListHeaderResponse,
-    ControllerPingResponse,
 )
 from pylogstream_protocol.encoder import encode_response, encode_command, EncodedFrame
 from pylogstream_protocol.parser import parse_command, parse_metadata_list_payload 
@@ -134,16 +126,16 @@ class Broker:
                     # TODO: Implement error catching and give them to client
                     break
                 if resp is not None:
-                    await self._send_response(resp, writer)
+                    await self._send_response(resp, writer, command)
             elif isinstance(command, RegisterTopicCommand):
                 if self.controller:
                     resp = await self.controller.register_topic(command.topic)
                     if resp is None:
                         resp = ErrorResponse(code=500, message="Failed to register topic")
-                    await self._send_response(resp, writer)
+                    await self._send_response(resp, writer, command)
                 else:
                     resp = ErrorResponse(code=500, message="Controller not connected")
-                    await self._send_response(resp, writer)
+                    await self._send_response(resp, writer, command)
             elif isinstance(command, MetadataRequestCommand):
                 if self.controller:
                     resp = await self.controller.request_metadata(command.topic)
@@ -152,12 +144,12 @@ class Broker:
                     await self._send_response(resp, writer)
                 else:
                     resp = ErrorResponse(code=500, message="Controller not connected")
-                    await self._send_response(resp, writer)
+                    await self._send_response(resp, writer, command)
             elif isinstance(command, RegisterCommand):
                 client_id = str(uuid.uuid4())
                 self.__client_heartbeats[client_id] = time.time()
                 resp = ClientIDResponse(client_id=client_id)
-                await self._send_response(resp,writer)
+                await self._send_response(resp,writer,command)
             elif isinstance(command, ClientIdCommand):
                 # TODO: Add the cleanup here if user reconnects here
                 client_id = command.client_id
@@ -168,33 +160,13 @@ class Broker:
             elif isinstance(command, SubscribeCommand):
                 pass
             elif isinstance(command, PullCommand):
-                # Check if offset is below high watermark
-                # TODO: Add proper error handling here
-                try:
-                    leader = self.__replica_manager.get_leader(command.topic)
-                except Exception:
-                    # TODO: modify the get_leader method to raise specific exception
-                    err = ErrorResponse(code=400, message="Topic not found or not leader")
-                    await self._send_response(err, writer)
-                    continue
-                high_watermark = leader.get_high_watermark()
-                if command.offset > high_watermark:
-                    # TODO: Add proper error handling here
-                    err = ErrorResponse(code=400, message=f"Offset out of range. High watermark is {high_watermark}")
-                    await self._send_response(err, writer)
-                    continue
-                elif command.offset == high_watermark:
-                    # Send an empty response
-                    resp = MessageResponse(topic=command.topic, payload=b"")
-                    await self._send_response(resp, writer)
-                    continue
 
                 await self._push_message(command,writer)
             elif isinstance(command, FetchOffsetCommand):
                 # TODO: Add fetch offset logic
                 offset = 0
                 resp = FetchOffsetResponse(command.topic, offset)
-                await self._send_response(resp,writer)
+                await self._send_response(resp,writer,command)
             # For setting offsets from clients side
             elif isinstance(command, CommitOffsetCommand):
                 payload = f"{time.time()} {client_id} {command.topic} {command.offset}".encode()
@@ -203,7 +175,7 @@ class Broker:
                 if command.acks == 0:
                     continue
                 resp = OffsetAckResponse(topic=command.topic, acks=command.acks, offset=command.offset)
-                await self._send_response(resp,writer)
+                await self._send_response(resp,writer, command)
             elif isinstance(command, PublishCommand):
 
                 try:
@@ -215,24 +187,33 @@ class Broker:
                     )
                 except ValueError:
                     err = ErrorResponse(code=400, message="Topic not found or not leader")
-                    await self._send_response(err, writer)
+                    await self._send_response(err, writer, command)
                     continue
                 if command.acks == 0 or offset is None:
                     continue
                 resp = PubAckResponse(topic=command.topic, offset=offset,acks=command.acks)
-                await self._send_response(resp,writer)
+                if command.acks == -1:
+                    # Wait for the offset to be replicated to all in-sync replicas
+                    try:
+                        leader = self.__replica_manager.get_leader(command.topic)
+                        await leader.wait_for_hw(offset)
+                    except Exception as e:
+                        err = ErrorResponse(code=500, message="Failed to get leader")
+                        await self._send_response(err, writer, command)
+                        continue
+                await self._send_response(resp,writer, command)
             # Heart beat from client
             elif isinstance(command, PingCommand):
                 # TODO: Add heartbeats save logic
                 #client_heartbeats[client_id] = time.time()
                 self.__client_heartbeats[client_id] = time.time()
                 resp = PingResponse()
-                await self._send_response(resp,writer)
+                await self._send_response(resp,writer, command)
             
             else:
                 # TODO: Handle unimplemented command
                 err = ErrorResponse(code=403, message="Unimplemented command")
-                await self._send_response(err, writer)
+                await self._send_response(err, writer, command)
 
         self._client_tasks.discard((asyncio.current_task(), writer))
         writer.close()
@@ -275,25 +256,65 @@ class Broker:
         return offset
         
     async def _push_message(self, cmd: PullCommand, writer: asyncio.StreamWriter):
+        # Check if offset is below high watermark
+        # TODO: Add proper error handling here
+        try:
+            leader = self.__replica_manager.get_leader(cmd.topic)
+        except Exception:
+            # TODO: modify the get_leader method to raise specific exception
+            err = ErrorResponse(code=400, message="Topic not found or not leader")
+            await self._send_response(err, writer, cmd)
+            return
+        log_start_offset = self.log_manager.get_start_offset(cmd.topic)
+        min_target_offset = cmd.offset + cmd.min_size
+        max_target_offset = cmd.offset + cmd.max_size
+
+        if cmd.offset < log_start_offset:
+            resp = MessageResponse(cmd.topic, 0, leader.get_high_watermark(), log_start_offset, b'')
+            await self._send_response(resp, writer, cmd)
+            return
+
+        await leader.wait_for_hw(min_target_offset, timeout=cmd.max_wait/1000)
+        high_watermark = leader.get_high_watermark()
+
+        if high_watermark <= cmd.offset:
+            resp = MessageResponse(cmd.topic, 0, high_watermark, log_start_offset, b'')
+            await self._send_response(resp, writer, cmd)
+            return
+            
+        available_size = min(high_watermark, max_target_offset) - cmd.offset
+
         # If message size is less than 1KB directly copy bytes to send
-        if(cmd.size <= 1024):
-            res = self.log_manager.read_bytes(cmd.topic,cmd.offset,cmd.size)
-            resp = MessageResponse(cmd.topic, res.data)
-            await self._send_response(resp,writer)
+        if(available_size <= 1024):
+            res = self.log_manager.read_bytes(cmd.topic,cmd.offset,available_size)
+            collected_size = len(res.data)
+
+            resp = MessageResponse(
+                topic=cmd.topic,
+                log_start_offset=log_start_offset,
+                high_watermark=high_watermark, 
+                payload=res.data, 
+                payload_size=collected_size
+            )
+            await self._send_response(resp,writer, cmd)
         else:
-            with self.log_manager.read(cmd.topic, cmd.offset, cmd.size) as res:
-                
+            with self.log_manager.read(cmd.topic, cmd.offset, available_size) as res:
                 # Prioritise sendfile method
                 resp = FileResponse(
-                    cmd.topic, 
-                    res.file_slice.filepath, 
-                    res.file_slice.offset, 
-                    res.file_slice.batch_size
+                    topic=cmd.topic,
+                    log_start_offset=log_start_offset,
+                    high_watermark=high_watermark,
+                    offset=res.file_slice.offset,
+                    file_path=res.file_slice.filepath, 
+                    payload_size=res.file_slice.batch_size
                 )
-                await self._send_response(resp,writer)
+                await self._send_response(resp,writer, cmd)
 
         
-    async def _send_response(self, resp: Response, writer: asyncio.StreamWriter):
+    async def _send_response(self, resp: Response, writer: asyncio.StreamWriter, cmd: Command|None=None):
+
+        if cmd:
+            resp.header = cmd.header
 
         frame = encode_response(resp)
 

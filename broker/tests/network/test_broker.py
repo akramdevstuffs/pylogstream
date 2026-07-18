@@ -37,24 +37,35 @@ async def test_broker_startup(broker):
 @pytest.mark.asyncio
 async def test_broker_shutdown(broker):
     assert broker.running
-    
 
 @pytest_asyncio.fixture
-async def client(broker):
-    exp = 0.1
-    while True:
-        try:
-            reader, writer = await asyncio.open_connection(broker.config.broker.host, broker.config.broker.port)
-            break
-        except Exception:
-            # Exponential backoff for connection attempts
-            exp *= 2
-            await asyncio.sleep(exp)
-            if exp > 5:
-                raise Exception("Failed to connect to broker after multiple attempts")
-    yield (reader, writer)
-    writer.close()
-    await writer.wait_closed()
+async def client_factory(broker):
+    clients = []
+    async def _create_client(num: int):
+        for _ in range(num):
+            exp = 0.1
+            while True:
+                try:
+                    reader, writer = await asyncio.open_connection(broker.config.broker.host, broker.config.broker.port)
+                    clients.append((reader, writer))
+                    break
+                except Exception:
+                    # Exponential backoff for connection attempts
+                    exp *= 2
+                    await asyncio.sleep(exp)
+                    if exp > 5:
+                        raise Exception("Failed to connect to broker after multiple attempts")
+        return clients
+    yield _create_client
+    for _, writer in clients:
+        writer.close()
+        await writer.wait_closed()
+
+@pytest_asyncio.fixture
+async def client(client_factory):
+    clients = await client_factory(1)
+    yield clients[0]
+    
 @pytest.mark.asyncio
 async def test_broker_handle_client(client):
     reader, writer = client
@@ -88,10 +99,13 @@ async def read_response(reader: asyncio.StreamReader) -> Response:
     if resp is None:
         raise Exception("Failed to parse response header")
     if isinstance(resp, MessageResponseHeader):
-        payload = await reader.readexactly(resp.length)
+        payload = await reader.readexactly(resp.payload_size)
         resp = MessageResponse(
             topic=resp.topic,
             payload=payload,
+            payload_size=resp.payload_size,
+            log_start_offset=resp.log_start_offset,
+            high_watermark=resp.high_watermark
         )
     
     if isinstance(resp, ReplicaFetchHeaderResponse):
@@ -107,22 +121,31 @@ async def read_response(reader: asyncio.StreamReader) -> Response:
     return resp
 
 async def push_message(writer: asyncio.StreamWriter, reader: asyncio.StreamReader,topic: str, payload: str):
-    cmd = PublishCommand(topic=topic, payload=payload.encode(), acks=1, contains_checksum=True)
+    cmd = PublishCommand(topic=topic, payload=payload.encode(), acks=-1, contains_checksum=True)
     await send_command(writer, cmd)
     resp = await read_response(reader)
     assert isinstance(resp, PubAckResponse)
-    assert resp.acks == 1
-
+    assert resp.acks == -1
 
 @pytest_asyncio.fixture
-async def registered_client(client):
-    reader, writer = client
-    cmd = RegisterCommand()
-    await send_command(writer, cmd)
-    resp = await read_response(reader)
-    assert isinstance(resp, ClientIDResponse)
-    assert resp.client_id is not None
-    return (reader, writer)
+async def registered_client_factory(client_factory):
+    async def _create_registered_client(num: int):
+        clients = await client_factory(num)
+        registered_clients = []
+        for reader, writer in clients:
+            cmd = RegisterCommand()
+            await send_command(writer, cmd)
+            resp = await read_response(reader)
+            assert isinstance(resp, ClientIDResponse)
+            assert resp.client_id is not None
+            registered_clients.append((reader, writer))
+        return registered_clients
+    return _create_registered_client
+
+@pytest_asyncio.fixture
+async def registered_client(registered_client_factory):
+    clients = await registered_client_factory(1)
+    return clients[0]
 
 @pytest.mark.asyncio
 async def test_broker_client_reg(registered_client):
@@ -147,13 +170,13 @@ async def test_broker_client_publish_pull(registered_client):
     resp = await read_response(reader)
     assert resp is not None
     assert isinstance(resp, PubAckResponse)
-    cmd = PullCommand(topic=topic, offset=0, size=1024)
+    cmd = PullCommand(topic=topic, offset=0, max_size=1024, min_size=0, max_wait=1000)
     await send_command(writer, cmd)
     resp = await read_response(reader)
     assert resp is not None
     assert isinstance(resp, MessageResponse)
     assert resp.topic == topic
-    for record in parse_records(resp.payload):
+    for record,_ in parse_records(resp.payload):
         hash, msg = decode_record(record)
         assert msg == payload
     
@@ -251,13 +274,13 @@ async def test_broker_send_by_file(registered_client):
     assert ack_resp is not None
     assert isinstance(ack_resp, PubAckResponse)
     # For requested max_size > 1024 it will send the response by file
-    pull_cmd = PullCommand(topic=topic, offset=0, size=2048)
+    pull_cmd = PullCommand(topic=topic, offset=0, max_size=2048, min_size=0, max_wait=1000)
     await send_command(writer, pull_cmd)
     resp = await read_response(reader)
     assert resp is not None
     assert isinstance(resp, MessageResponse)
     assert resp.topic == topic
-    for record in parse_records(resp.payload):
+    for record,_ in parse_records(resp.payload):
         hash, msg = decode_record(record)
         assert msg == payload
 
@@ -314,7 +337,7 @@ async def test_broker_invalid_topic_pub_pul(registered_client):
     except Exception as e:
         assert isinstance(e, asyncio.IncompleteReadError)
     # Try to pull from the non-existing topic
-    pull_cmd = PullCommand(topic=topic, offset=0, size=1024)
+    pull_cmd = PullCommand(topic=topic, offset=0, max_size=1024, min_size=0, max_wait=1000)
     await send_command(writer, pull_cmd)
     try:
         resp = await read_response(reader)
@@ -328,19 +351,22 @@ async def test_broker_invalid_topic_pub_pul(registered_client):
 async def test_broker_pull_invalid_offset(registered_client):
     reader,writer = registered_client
     await push_message(writer, reader, topic="test-topic", payload="Test Message")
-    cmd = PullCommand(topic="test-topic", offset=1000, size=1024)
+    cmd = PullCommand(topic="test-topic", offset=1000, max_size=1024, min_size=0, max_wait=1000)
     await send_command(writer, cmd)
 
     resp = await read_response(reader)
-    assert isinstance(resp, ErrorResponse)
-    assert resp.code == 400
+    assert isinstance(resp, MessageResponse)
+    assert resp.topic == "test-topic"
+    assert len(resp.payload) == 0
+    assert resp.high_watermark < 1000
+    assert resp.log_start_offset == 0
 
 @pytest.mark.asyncio
 async def test_broker_pull_end_offset(registered_client):
     reader,writer = registered_client
     msg = "Test Message"
     await push_message(writer, reader, topic="test-topic", payload=msg)
-    cmd = PullCommand(topic="test-topic", offset=0, size=1024)
+    cmd = PullCommand(topic="test-topic", offset=0, max_size=1024, min_size=0, max_wait=1000)
     await send_command(writer, cmd)
 
     resp = await read_response(reader)
@@ -348,7 +374,7 @@ async def test_broker_pull_end_offset(registered_client):
     assert resp.topic == "test-topic"
     new_offset = len(resp.payload)
 
-    cmd = PullCommand(topic="test-topic", offset=new_offset, size=1024)
+    cmd = PullCommand(topic="test-topic", offset=new_offset, max_size=1024, min_size=0, max_wait=1000)
     await send_command(writer, cmd)
     resp = await read_response(reader)
     assert isinstance(resp, MessageResponse)
@@ -365,29 +391,61 @@ async def test_broker_log_rollover(registered_client):
         await push_message(writer, reader, topic=topic, payload=f"{msg}_{i}")
     
     # Now pull the messages back and verify they are correct
-    cmd = PullCommand(topic=topic, offset=0, size=20*1024*1024)  
+    cmd = PullCommand(topic=topic, offset=0, max_size=20*1024*1024, min_size=0, max_wait=1000)
     await send_command(writer, cmd)
     resp = await read_response(reader)
     assert isinstance(resp, MessageResponse)
     assert resp.topic == topic
-    messages = list(parse_records(resp.payload))
+    messages = list(record for record,_ in parse_records(resp.payload))
     # Because of rollover, we should only get the first 9 messages
     assert len(messages) == 9
     for i, record in enumerate(messages):
         hash, m = decode_record(record)
         assert m == f"{msg}_{i}"
     # pull rest messages
-    cmd = PullCommand(topic=topic, offset=len(resp.payload), size=20*1024*1024)
+    cmd = PullCommand(topic=topic, offset=len(resp.payload), max_size=20*1024*1024, min_size=0, max_wait=1000)
     await send_command(writer, cmd)
     resp = await read_response(reader)
     assert isinstance(resp, MessageResponse)
     assert resp.topic == topic
-    messages = list(parse_records(resp.payload))
+    messages = list(record for record,_ in parse_records(resp.payload))
     assert len(messages) == 3
     for i, record in enumerate(messages):
         hash, m = decode_record(record)
         assert m == f"{msg}_{i+9}"
-    
+
+@pytest.mark.asyncio
+async def test_pull_max_wait(registered_client_factory):
+    clients = await registered_client_factory(2)
+    topic = "test-topic"
+    cmd = PullCommand(topic=topic, offset=0, max_size=1024, min_size=10, max_wait=1000)
+    await send_command(clients[0][1], cmd)
+    task = asyncio.create_task(read_response(clients[0][0]))
+    await asyncio.sleep(0.5)  # Wait for half the max_wait time
+    assert not task.done()  # The task should not be done yet
+    resp = await asyncio.wait_for(task, timeout=1)  # Should return after max_wait
+    assert isinstance(resp, MessageResponse)
+    assert resp.topic == topic
+    assert resp.payload == b""
+    assert resp.high_watermark == 0
+
+    # Now push a message and ensure the pull returns it
+    cmd = PullCommand(topic=topic, offset=0, max_size=1024, min_size=40, max_wait=50000)
+    await send_command(clients[0][1], cmd)
+    # Timeout is less then the max_wait, to test if enough data is received it will return early
+    task = asyncio.create_task(asyncio.wait_for(read_response(clients[0][0]),timeout=3))
+    await push_message(clients[1][1], clients[1][0], topic=topic, payload="Hello after wait") # total size will be 30
+    await asyncio.sleep(1)
+    assert not task.done(), "Task should not be done yet, waiting for more data"
+    await push_message(clients[1][1], clients[1][0], topic=topic, payload="Hello after wait")
+    resp = await task
+    assert isinstance(resp, MessageResponse)
+    assert resp.topic == topic
+    records = list(record for record,_ in parse_records(resp.payload))
+    assert len(records) == 2
+    for record in records:
+        hash, msg = decode_record(record)
+        assert msg.startswith("Hello after wait")
 
 # ---------------------------
 # Replica Tests

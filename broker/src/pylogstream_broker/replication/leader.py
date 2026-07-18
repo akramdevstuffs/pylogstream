@@ -49,6 +49,8 @@ class ReplicaLeader:
 
         # Stores the last timestamp of a replica when it reached till LEO of leader
         self.replica_last_caugthup: dict[str, float] = defaultdict(float)
+
+        self._refresh_hw_loop_task = asyncio.create_task(self._refresh_high_watermark_loop())
     
     def handle(self, cmd: ReplicaCommand) -> ReplicaResponse:
         # TODO: Proper route handling for normal replicaCommands
@@ -92,7 +94,7 @@ class ReplicaLeader:
                     res.file_slice.batch_size
                 )
         
-    async def wait_for_hw(self, offset:int):
+    async def wait_for_hw(self, offset:int, timeout: float|None = None):
         hw = self.get_high_watermark()
 
         if hw>=offset:
@@ -100,12 +102,17 @@ class ReplicaLeader:
         
         fut = asyncio.get_running_loop().create_future()
         heapq.heappush(self.hw_waiter_queue, (offset,fut))
-
-        await fut
-        return fut.result()
+        try:
+            await asyncio.wait_for(fut, timeout)
+            return fut.result()
+        except asyncio.TimeoutError:
+            # Remove the future from the queue if it times out
+            self.hw_waiter_queue.remove((offset, fut))
+            heapq.heapify(self.hw_waiter_queue)
+            return False
     
     async def close(self) -> None:
-        # Just a placeholder function for cleanup
+        self._refresh_hw_loop_task.cancel()
         # cleanup the waiter_queue
         for offset, fut in self.hw_waiter_queue:
             fut.set_exception(Exception("Leader is not available"))
@@ -123,11 +130,17 @@ class ReplicaLeader:
 
         return min(self.replica_offset[r] for r in self.in_sync_replica)
     
+    def refresh_high_watermark(self):
+        """ An internal function to refresh the high watermark and notify waiters if it has increased """
+        old_hw = self._high_watermark
+        new_hw = self._compute_high_watermark()
+        self._high_watermark = new_hw
+        if new_hw > old_hw:
+            self._notify_hw_waiters(new_hw)
+            return True
+        return False
+    
     def get_high_watermark(self) -> int:
-        # A wrapper around _compute_high_watermark
-        # Can be used with caching strategies later to avoid calling log_manager cost
-        # Update the internal high watermark
-        self._high_watermark = max(self._high_watermark, self._compute_high_watermark())
         return self._high_watermark
     
     def _notify_hw_waiters(self, high_watermark: int):
@@ -135,6 +148,15 @@ class ReplicaLeader:
             and self.hw_waiter_queue[0][0] <= high_watermark):
             offset, fut = heapq.heappop(self.hw_waiter_queue)
             fut.set_result(True)
+    
+    async def _refresh_high_watermark_loop(self):
+        # An internal function to update highwatermark in a loop
+        try:
+            while True:
+                self.refresh_high_watermark()
+                await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            return
 
     def _update_isr(self):
         # An internal function: recompute ISR list

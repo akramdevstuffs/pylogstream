@@ -27,7 +27,7 @@ class MockReplica:
         self.hw = 50
     def get_high_watermark(self):
         return self.hw
-    async def wait_for_hw(self, offset):
+    async def wait_for_hw(self, offset, timeout=None):
         pass
 
 class MockReplicaManager:
@@ -203,7 +203,7 @@ async def test_handle_client_publish_and_pull(unit_broker, mock_dependencies):
     pub_frame = encode_command(pub_cmd)
 
     # Pull
-    pull_cmd = cmd.PullCommand(topic="test-topic", offset=0, size=50)
+    pull_cmd = cmd.PullCommand(topic="test-topic", offset=0, max_size=50, min_size=1, max_wait=1000)
     pull_frame = encode_command(pull_cmd)
 
     reader.readexactly.side_effect = [
@@ -217,6 +217,7 @@ async def test_handle_client_publish_and_pull(unit_broker, mock_dependencies):
 
     # Mock log manager read_bytes response
     mock_dependencies["log_manager"].read_bytes.return_value = Mock(data=b"hello")
+    mock_dependencies["log_manager"].get_start_offset.return_value = 0
 
     task = asyncio.create_task(unit_broker.handle_client(reader, writer))
     await asyncio.sleep(0.05)
