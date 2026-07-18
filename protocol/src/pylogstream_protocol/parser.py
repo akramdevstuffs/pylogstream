@@ -5,6 +5,7 @@ from .response import *
 from .error import ChecksumFailed, UnknownCommand
 import zlib
 import re
+from typing import Generator
 
 # TODO: Update regex when correlation_id format is finalized.
 _HEADER_RE = re.compile(r"^\[CRR=([^\]]+)\]\s*")
@@ -223,19 +224,18 @@ def _parse_response(data: bytes) -> Response:
 
     raise UnknownCommand(cmd)
 
-def parse_records(payload: bytes):
+def parse_records(payload: bytes) -> Generator[tuple[bytes,int], None, None]:
 
-    i = 0
+    parsed_offset = 0
     n = len(payload)
 
-    while i < n:
-        length = int.from_bytes(payload[i:i+4], "big")
-        i += 4
+    while parsed_offset < n:
+        length = int.from_bytes(payload[parsed_offset:parsed_offset+4], "big")
+        parsed_offset += 4
+        record = payload[parsed_offset:parsed_offset+length]
+        parsed_offset += length
 
-        record = payload[i:i+length]
-        i += length
-
-        yield record
+        yield record, parsed_offset
 
 def decode_record(record: bytes) -> tuple[int,str]:
 
