@@ -1,6 +1,9 @@
 import subprocess
 import sys
 
+import pytest
+
+from pylogstream_broker.log.error import LogStateError
 from pylogstream_broker.config import LogConfig
 from pylogstream_broker.log.log_manager import LogManager
 from pylogstream_protocol.parser import parse_records
@@ -40,3 +43,35 @@ os._exit(0)
     ]
     assert reopened.append("events", b"next") == 32
     assert LogManager(config(tmp_path)).get_latest_offset("events") == 40
+
+
+@pytest.mark.parametrize("tail", [b"\x00\x00", b"\x00\x00\x00\x08partial"])
+def test_interrupted_append_is_overwritten_from_saved_boundary(tmp_path, tail):
+    log = LogManager(config(tmp_path))
+    assert log.append("events", b"first") == 0
+    segment = next((tmp_path / "events").glob("*.log"))
+    with segment.open("r+b") as stream:
+        stream.seek(9)
+        stream.write(tail)
+    reopened = LogManager(config(tmp_path))
+    assert reopened.get_latest_offset("events") == 9
+    assert reopened.append("events", b"retry") == 9
+    recovered = reopened.read_bytes("events", 0, 24)
+    assert list(parse_records(recovered.data)) == [(b"first", 9), (b"retry", 18)]
+
+
+@pytest.mark.parametrize("saved_end", [2, 7, 65])
+def test_recovery_rejects_invalid_saved_boundary(tmp_path, saved_end):
+    LogManager(config(tmp_path)).append("events", b"first")
+    segment = next((tmp_path / "events").glob("*.log"))
+    segment.with_suffix(".end").write_bytes(saved_end.to_bytes(8, "big"))
+    with pytest.raises(LogStateError, match="saved boundary|exceeds file capacity"):
+        LogManager(config(tmp_path))
+
+
+def test_recovery_rejects_legacy_segments_without_a_checkpoint(tmp_path):
+    LogManager(config(tmp_path)).append("events", b"first")
+    segment = next((tmp_path / "events").glob("*.log"))
+    segment.with_suffix(".end").unlink()
+    with pytest.raises(LogStateError, match="Missing logical end checkpoint"):
+        LogManager(config(tmp_path))

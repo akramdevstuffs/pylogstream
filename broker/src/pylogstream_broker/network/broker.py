@@ -32,6 +32,7 @@ from pylogstream_protocol.response import (
 )
 from pylogstream_protocol.encoder import encode_response, encode_command, EncodedFrame
 from pylogstream_protocol.parser import parse_command, parse_metadata_list_payload 
+from pylogstream_broker.log.error import LogError
 from pylogstream_broker.log.log_manager import LogManager
 from pylogstream_broker.replication.manager import ReplicaManager
 from pylogstream_broker.network.controller import ControllerConnection
@@ -125,7 +126,7 @@ class Broker:
             if isinstance(command, ReplicaCommand):
                 try:
                     resp = self.__replica_manager.handle(command)
-                except (ReplicaError, ValueError) as exc:
+                except (ReplicaError, LogError, ValueError) as exc:
                     await self._send_response(ErrorResponse(409, str(exc)), writer, command)
                     break
                 if resp is not None:
@@ -175,7 +176,7 @@ class Broker:
                 payload = f"{time.time()} {client_id} {command.topic} {command.offset}".encode()
                 try:
                     await self._handle_write(client_id, command.topic, payload, command.acks)
-                except (ReplicaError, ValueError) as exc:
+                except (ReplicaError, LogError, ValueError) as exc:
                     await self._send_response(ErrorResponse(503, str(exc)), writer, command)
                     continue
 
@@ -191,7 +192,7 @@ class Broker:
                         payload=command.payload,
                         acks=command.acks
                     )
-                except ReplicaError as exc:
+                except (ReplicaError, LogError) as exc:
                     await self._send_response(ErrorResponse(503, str(exc)), writer, command)
                     continue
                 except ValueError:

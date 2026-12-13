@@ -100,3 +100,26 @@ async def test_writer_close(writer: Writer):
     assert fut.done()
     with pytest.raises(Exception):
         fut.result()
+
+@pytest.mark.asyncio
+async def test_writer_reports_storage_failure_and_continues(writer, log_manager, monkeypatch):
+    from unittest.mock import Mock
+
+    from pylogstream_broker.log.error import LogError
+
+    append = log_manager.append_batch
+    failed = Mock(side_effect=OSError("simulated disk write failure"))
+    monkeypatch.setattr(log_manager, "append_batch", failed)
+    loop = asyncio.get_running_loop()
+    try:
+        callback = loop.create_future()
+        writer.submit(WriteRequest("producer", "events", b"failed", time.time(), callback))
+        with pytest.raises(LogError, match="Storage append failed"):
+            await asyncio.wait_for(callback, timeout=1)
+
+        monkeypatch.setattr(log_manager, "append_batch", append)
+        callback = loop.create_future()
+        writer.submit(WriteRequest("producer", "events", b"retry", time.time(), callback))
+        assert await asyncio.wait_for(callback, timeout=1) == 0
+    finally:
+        await writer.close()

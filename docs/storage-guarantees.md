@@ -10,3 +10,7 @@ Each iteration has a regression test and a separate commit.
 4. **Order writes and close storage safely.** Complete the batching and shutdown work needed to prevent lost write futures and limit per-record checkpoint overhead. Measure the new path against the existing benchmark before making performance claims.
 
 Replicated commit recovery and leader fencing require a separate controller and broker contract. This work first establishes the local log boundary those features can rely on.
+
+## Recovery format
+
+Each `.log` file is paired with an `.end` file containing its logical length as an unsigned eight-byte big-endian integer. Recovery validates committed record boundaries and adjacency between segments. Bytes past the checkpoint are outside the readable log and may be overwritten by the next append. An older segment directory without checkpoints is rejected at startup. Use a new data directory when upgrading from a version without checkpoints.

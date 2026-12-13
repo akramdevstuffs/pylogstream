@@ -2,7 +2,7 @@ from pathlib import Path
 from pylogstream_broker.log.segment import SegmentMeta, SegmentState
 from typing import Dict,List
 from pylogstream_broker.log.error import IllegalTransitionError, LogStateError, TopicDoesntExistsError
-from pylogstream_broker.log.segment_checkpoint import read_checkpoint
+from pylogstream_broker.log.segment_checkpoint import read_checkpoint, validate_checkpoint
 
 from bisect import bisect_left
 import threading
@@ -42,6 +42,7 @@ class SegmentRegistry:
                 base_offset = int(path.stem)
                 if size > info.st_size:
                     raise LogStateError(f"Logical end exceeds file capacity for {path}")
+                validate_checkpoint(path, size)
                 if segments and segments[-1].get_end_offset() != base_offset:
                     raise LogStateError(f"Non-contiguous segments for {directory.name}")
                 segments.append(SegmentMeta(

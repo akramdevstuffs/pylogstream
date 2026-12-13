@@ -28,3 +28,17 @@ def read_checkpoint(segment_path: Path) -> int:
     if len(data) != 8:
         raise LogStateError(f"Invalid logical end checkpoint for {segment_path}")
     return int.from_bytes(data, "big")
+
+
+def validate_checkpoint(segment_path: Path, size: int) -> None:
+    """Check that the saved boundary contains only complete framed records."""
+    with segment_path.open("rb") as stream:
+        offset = 0
+        while offset < size:
+            if size - offset < 4:
+                raise LogStateError(f"Incomplete record length inside saved boundary for {segment_path}")
+            length = int.from_bytes(stream.read(4), "big")
+            offset += 4 + length
+            if offset > size:
+                raise LogStateError(f"Incomplete record payload inside saved boundary for {segment_path}")
+            stream.seek(length, os.SEEK_CUR)
