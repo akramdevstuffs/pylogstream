@@ -14,3 +14,6 @@
 - Cover repeated replicated writes, copy and sendfile fetches, invalid replica batches, ISR expiry, and concurrent watermark waits.
 - Exercise consumer resume after leader loss through the full test path. Integration tests use a caller-started ZooKeeper service.
 - Document the architecture, replication decisions, stabilization roadmap, and benchmark plan.
+
+- Add a client quickstart with a local cluster walkthrough, configuration reference, and acknowledgement examples.
+- Make topic registration try other broker addresses after failures and close every opened connection. Reject truncated record batches during protocol decoding.

@@ -43,4 +43,4 @@ jobs:
 
       - name: Run tests
         run: |
-          python -m pytest -v broker/tests protocol/tests controller/tests tests/unit
+          python -m pytest -v broker/tests protocol/tests controller/tests client/tests tests/unit

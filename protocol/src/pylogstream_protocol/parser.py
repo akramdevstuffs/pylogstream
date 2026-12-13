@@ -230,12 +230,15 @@ def parse_records(payload: bytes) -> Generator[tuple[bytes,int], None, None]:
     n = len(payload)
 
     while parsed_offset < n:
-        length = int.from_bytes(payload[parsed_offset:parsed_offset+4], "big")
-        parsed_offset += 4
-        record = payload[parsed_offset:parsed_offset+length]
-        parsed_offset += length
+        if n - parsed_offset < 4:
+            raise ValueError("Incomplete record length")
+        length = int.from_bytes(payload[parsed_offset:parsed_offset + 4], "big")
+        start = parsed_offset + 4
+        parsed_offset = start + length
+        if parsed_offset > n:
+            raise ValueError("Incomplete record payload")
 
-        yield record, parsed_offset
+        yield payload[start:parsed_offset], parsed_offset
 
 def decode_record(record: bytes) -> tuple[int,str]:
 

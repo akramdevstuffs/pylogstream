@@ -141,3 +141,22 @@ def test_checksummed_publish_preserves_stored_record_format():
 
     assert parsed.contains_checksum
     assert decode_record(parsed.payload)[1] == "with spaces"
+
+
+@pytest.mark.parametrize(
+    "tail, error",
+    [(b"\x00", "Incomplete record length"), (b"\x00\x00\x00\x02x", "Incomplete record payload")],
+)
+def test_record_parser_rejects_truncated_tail(tail, error):
+    from pylogstream_protocol.parser import parse_records
+
+    records = parse_records(b"\x00\x00\x00\x01a" + tail)
+    assert next(records) == (b"a", 5)
+    with pytest.raises(ValueError, match=error):
+        next(records)
+
+
+def test_record_parser_counts_empty_records_in_exclusive_offsets():
+    from pylogstream_protocol.parser import parse_records
+
+    assert list(parse_records(b"\x00\x00\x00\x00\x00\x00\x00\x01a")) == [(b"", 4), (b"a", 9)]

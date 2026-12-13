@@ -42,3 +42,7 @@ When no in-sync replica is available, keep the topic unavailable until a safe re
 - Compare one broker with `min_isr_count=1` and three brokers with `min_isr_count=2`. Vary producer concurrency, `acks=1/-1`, follower polling intervals, and fetch sizes on both sides of the 1 KiB copy/sendfile branch. Track producer latency, throughput, replica lag, ISR changes, CPU, and RSS.
 - Inject a follower slowdown, leader loss with an ISR survivor, and loss of every ISR member. Measure acknowledgement errors, time to recover, and how many acknowledged records survive. Verify exact record order and contents before accepting any performance comparison.
 - Use `cProfile` for isolated codec and storage CPU time, `tracemalloc` in a separate allocation run, and process CPU and I/O counters for cluster runs. Profile queue delay, mmap resizing, sendfile, and replica acknowledgement waits before proposing optimizations.
+
+## Next implementation slice
+
+Start with a storage recovery contract. Add a test that writes across two segment files, stops the broker process, reopens the same data directory, and verifies the exact payloads and exclusive offsets. Extend it with a partial final record and injected write or flush failure. Decide how committed offsets are persisted before implementing log reopening. Then add leader epochs and tests that fence stale leaders and keep topics unavailable when there is no provably safe replica. Capture a clean benchmark baseline after the correctness gates pass.

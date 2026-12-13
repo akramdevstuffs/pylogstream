@@ -1,5 +1,5 @@
 from typing import TYPE_CHECKING
-from collections import namedtuple
+from contextlib import suppress
 from pylogstream_client.config import BrokerAddress
 from pylogstream_protocol import response, commands as command, parser, encoder, framer
 import asyncio
@@ -89,30 +89,42 @@ class BrokerConnection:
             raise RuntimeError(f"Unexpected response type: {type(resp)}")
         
     @staticmethod
-    async def register_topic(topic:str, broker_list: list[BrokerAddress], timeout:float=5):
-        cmd = command.RegisterTopicCommand(topic=topic)
-        curr_time = asyncio.get_event_loop().time()
-        while timeout>0:
-            for broker in broker_list:
-                try:
-                    timeout = max(0.0, timeout - (asyncio.get_event_loop().time() - curr_time))
-                    reader, writer = await asyncio.wait_for(asyncio.open_connection(broker.host, broker.port), timeout=timeout)
-                    frame = encoder.encode_command(cmd)
-                    writer.write(frame.header)
-                    if frame.payload:
-                        writer.write(frame.payload)
-                    await writer.drain()
-                    resp = await asyncio.wait_for(BrokerConnection._read_response(reader), timeout=timeout)
-                    if isinstance(resp, response.TopicMetaDataResponse):
-                        writer.close()
-                        await writer.wait_closed()
-                        return True
-                    else:
-                        print(f"Unexpected response type: {type(resp)} from broker {broker}")
-                except (asyncio.TimeoutError, ConnectionError, OSError) as e:
-                    print(f"Failed to connect to broker {broker}: {e}")
+    async def register_topic(topic: str, broker_list: list[BrokerAddress], timeout: float = 5) -> bool:
+        """Register a topic through any available broker within the timeout in seconds."""
+        if not broker_list:
+            return False
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        frame = encoder.encode_command(command.RegisterTopicCommand(topic=topic))
+        while loop.time() < deadline:
+            for index, broker in enumerate(broker_list):
+                remaining = deadline - loop.time()
+                if remaining <= 0:
                     return False
-            await asyncio.sleep(1)  # Wait before retrying
+
+                # Leave time to try the other addresses if this broker stalls.
+                attempt_timeout = remaining / (len(broker_list) - index)
+                writer = None
+                try:
+                    async with asyncio.timeout(attempt_timeout):
+                        reader, writer = await asyncio.open_connection(broker.host, broker.port)
+                        writer.write(frame.header)
+                        await writer.drain()
+                        result = await BrokerConnection._read_response(reader)
+                        if isinstance(result, response.TopicMetaDataResponse) and result.topic == topic:
+                            return True
+                except (TimeoutError, EOFError, OSError):
+                    continue
+                finally:
+                    if writer is not None:
+                        writer.close()
+                        with suppress(TimeoutError, OSError):
+                            async with asyncio.timeout_at(deadline):
+                                await writer.wait_closed()
+
+            await asyncio.sleep(min(0.1, max(0, deadline - loop.time())))
+        return False
 
     async def request_metadata(self, topic: str):
         cmd = command.MetadataRequestCommand(topic=topic)
