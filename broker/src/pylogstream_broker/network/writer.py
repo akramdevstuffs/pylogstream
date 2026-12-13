@@ -1,129 +1,113 @@
-from dataclasses import dataclass
-from typing import Dict
 import asyncio
 import logging
-from pylogstream_broker.log.log_manager import LogManager
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
 from pylogstream_broker.config import WriterConfig
 from pylogstream_broker.log.error import LogError
+from pylogstream_broker.log.log_manager import LogManager
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class WriteRequest:
-    producer_id:str
+    producer_id: str
     topic: str
     data: bytes
     created_at: float
-    callback: asyncio.Future|None = None
+    callback: asyncio.Future | None = None
+
 
 class Writer:
-    def __init__(
-            self, 
-            log_manager: LogManager,
-            config: WriterConfig
-    ):
+    def __init__(self, log_manager: LogManager, config: WriterConfig):
         self.__log_manager = log_manager
         self.config = config
-        self.topic_queue: Dict[str, asyncio.Queue[WriteRequest]] = dict()
-        self.topic_task: Dict[str, asyncio.Task] = dict()
-
+        self.topic_queue: dict[str, asyncio.Queue[WriteRequest | None]] = {}
+        self.topic_task: dict[str, asyncio.Task] = {}
         self.running = True
-
         self.executor = ThreadPoolExecutor(max_workers=config.max_workers)
-    
-    def submit(self, req: WriteRequest):
-        # Submit the write request
-        # Starts the collector coroutine if not active
-        if req.topic not in self.topic_task:
-            if req.topic not in self.topic_queue:
-                self.topic_queue[req.topic] = asyncio.Queue()
-            self.topic_task[req.topic] = asyncio.create_task(self._topic_collector(req.topic))
+        self._shutdown: asyncio.Task | None = None
 
-        self.topic_queue[req.topic].put_nowait(req)
-    
-    async def close(self):
-        self.running = False
-        for topic, task in self.topic_task.items():
-            task.cancel()
-        for topic, q in self.topic_queue.items():
-            # Drain the queue and set exception for pending requests
-            while not q.empty():
-                req = await q.get()
-                if req.callback:
-                    req.callback.set_exception(Exception("Writer is closing"))
-        self.executor.shutdown(wait=True)
+    def submit(self, request: WriteRequest) -> None:
+        if not self.running:
+            raise LogError("Writer is closing")
+        if request.topic not in self.topic_task:
+            queue: asyncio.Queue[WriteRequest | None] = asyncio.Queue()
+            self.topic_queue[request.topic] = queue
+            self.topic_task[request.topic] = asyncio.create_task(
+                self._topic_collector(request.topic, queue)
+            )
+        self.topic_queue[request.topic].put_nowait(request)
 
-    async def _topic_collector(self, topic: str):
-        q: asyncio.Queue[WriteRequest] = self.topic_queue[topic]
+    async def close(self) -> None:
+        if self._shutdown is None:
+            self.running = False
+            self._shutdown = asyncio.create_task(self._close())
+        await asyncio.shield(self._shutdown)
 
-        batch: list[WriteRequest] = []
-        batch_bytes = 0
-        start_time: float | None = None
+    async def _close(self) -> None:
+        for queue in self.topic_queue.values():
+            pending = []
+            while not queue.empty():
+                pending.append(queue.get_nowait())
+            self._fail_batch(pending, "Writer is closing")
+            queue.put_nowait(None)
+        try:
+            await asyncio.gather(*self.topic_task.values())
+        finally:
+            await asyncio.to_thread(self.executor.shutdown)
 
-        while self.running:
+    async def _topic_collector(
+        self, topic: str, queue: asyncio.Queue[WriteRequest | None]
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        while (first := await queue.get()) is not None:
+            batch = [first]
+            size = len(first.data)
+            deadline = first.created_at + self.config.max_batch_wait
+            while len(batch) < self.config.max_batch_size and size < self.config.max_batch_bytes:
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    break
+                try:
+                    async with asyncio.timeout(remaining):
+                        request = await queue.get()
+                except TimeoutError:
+                    break
+                if request is None:
+                    self._fail_batch(batch, "Writer is closing")
+                    return
+                batch.append(request)
+                size += len(request.data)
 
-            # wait for first element if batch empty
-            if not batch:
-                req = await q.get()
-                batch.append(req)
-                batch_bytes += len(req.data)
-                start_time = req.created_at
+            if not self.running:
+                self._fail_batch(batch, "Writer is closing")
+                return
+
+            # Await each flush to preserve ordering within a topic. Other topics
+            # can still use the thread pool while this write is in flight.
+            try:
+                offsets = await loop.run_in_executor(
+                    self.executor, self.__log_manager.append_batch, topic,
+                    [request.data for request in batch],
+                )
+            except Exception as exc:
+                logger.exception("Storage append failed for topic %s", topic)
+                self._fail_batch(batch, "Storage append failed", exc)
                 continue
 
-            assert(start_time)
-            # compute remaining wait time
-            elapsed = time.time() - start_time
-            remaining = self.config.max_batch_wait - elapsed
+            for request, offset in zip(batch, offsets, strict=True):
+                if request.callback is not None and not request.callback.done():
+                    request.callback.set_result(offset)
 
-            try:
-                req = await asyncio.wait_for(q.get(), timeout=max(0, remaining))
-
-                batch.append(req)
-                batch_bytes += len(req.data)
-
-                if (
-                    len(batch) >= self.config.max_batch_size
-                    or batch_bytes >= self.config.max_batch_bytes
-                ):
-                    self.executor.submit(self._flush_batch, topic, batch, asyncio.get_running_loop())
-                    batch = []
-                    batch_bytes = 0
-                    start_time = None
-
-            except asyncio.TimeoutError:
-                # timeout reached -> flush
-                if batch:
-                    self.executor.submit(self._flush_batch, topic, batch, asyncio.get_running_loop())
-                    batch = []
-                    batch_bytes = 0
-                    start_time = None
-    
-    def _flush_batch(
-        self, topic: str, batch: list[WriteRequest], loop: asyncio.AbstractEventLoop,
+    @staticmethod
+    def _fail_batch(
+        batch: list[WriteRequest], message: str, cause: Exception | None = None,
     ) -> None:
-        try:
-            offsets = self.__log_manager.append_batch(topic, [request.data for request in batch])
-        except Exception as exc:
-            logger.exception("Storage append failed for topic %s", topic)
-            loop.call_soon_threadsafe(self._fail_batch, batch, exc)
-            return
-
-        for offset, request in zip(offsets, batch, strict=True):
-            if request.callback is not None:
-                loop.call_soon_threadsafe(self._complete_write, request.callback, offset)
-
-    @staticmethod
-    def _complete_write(callback: asyncio.Future, offset: int) -> None:
-        if not callback.done():
-            callback.set_result(offset)
-
-    @staticmethod
-    def _fail_batch(batch: list[WriteRequest], cause: Exception) -> None:
         for request in batch:
             if request.callback is not None and not request.callback.done():
-                error = LogError("Storage append failed")
+                error = LogError(message)
                 error.__cause__ = cause
                 request.callback.set_exception(error)

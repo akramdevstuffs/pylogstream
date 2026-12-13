@@ -28,13 +28,13 @@ class SegmentRegistry:
         root = Path(self.log_dir)
         if not root.exists():
             return
-        for directory in root.iterdir():
-            if not directory.is_dir():
-                continue
-            files = sorted(
-                path for path in directory.glob("*.log")
-                if len(path.stem) == 20 and path.stem.isascii() and path.stem.isdecimal()
-            )
+        by_topic: dict[str, list[Path]] = {}
+        for path in root.rglob("*.log"):
+            if len(path.stem) == 20 and path.stem.isascii() and path.stem.isdecimal():
+                topic = path.parent.relative_to(root).as_posix()
+                by_topic.setdefault(topic, []).append(path)
+        for topic, files in by_topic.items():
+            files.sort()
             segments = []
             for index, path in enumerate(files):
                 size = read_checkpoint(path)
@@ -44,14 +44,13 @@ class SegmentRegistry:
                     raise LogStateError(f"Logical end exceeds file capacity for {path}")
                 validate_checkpoint(path, size)
                 if segments and segments[-1].get_end_offset() != base_offset:
-                    raise LogStateError(f"Non-contiguous segments for {directory.name}")
+                    raise LogStateError(f"Non-contiguous segments for {topic}")
                 segments.append(SegmentMeta(
-                    topic=directory.name, base_offset=base_offset, path=str(path), size=size,
+                    topic=topic, base_offset=base_offset, path=str(path), size=size,
                     created_at=info.st_mtime,
                     state=SegmentState.ACTIVE if index == len(files) - 1 else SegmentState.SEALED,
                 ))
-            if segments:
-                self.__registry[directory.name] = segments
+            self.__registry[topic] = segments
 
     def _get_lock(self, topic:str) -> threading.RLock:
         with self.__lock:

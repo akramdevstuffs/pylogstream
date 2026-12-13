@@ -91,6 +91,7 @@ Both service commands read `config.yaml` from the working directory by default. 
 | `broker.writer_config.max_batch_wait` | `0.002` | Writer batch collection window in seconds. Batch record and byte limits live in the same section. |
 | `log.log_dir` | `./data/logs` | Local segment directory. Give each broker its own directory. |
 | `log.max_segment_size`, `log.rollover_ms` | 128 MiB, 1 hour | Size and age used to decide when to roll to a new segment |
+| `log.sync_on_append` | `false` | Enable data and checkpoint sync before acknowledging a local append on Linux |
 | `replica.id` | `replica1` | Unique broker ID. Use the same value in the client's `BrokerAddress`. |
 | `replica.fetch_size`, `replica.pool_wait` | 1 MiB, 1 second | Follower fetch byte target and wait after an empty fetch |
 | `replica.min_isr_count` | `1` | Minimum in-sync replicas required for `acks=-1`, including the leader |
@@ -105,7 +106,7 @@ Client settings are Python fields on `Config`. Provide multiple `BrokerAddress` 
 | `1` | The leader appended the record to its log. |
 | `-1` | The broker required the configured minimum ISR and waited for the complete record to reach the high watermark. |
 
-For a three-broker local experiment, use distinct IDs, ports, and data directories, point all brokers at the same controller, and set `min_isr_count: 2` on each. Start all three before registering a new topic. Use `acks=-1` after the followers have caught up. An insufficient ISR fails the publish, and a timeout after local append can leave a record behind. Power-loss durability and safe restart recovery are tracked in the roadmap.
+For a three-broker local experiment, use distinct IDs, ports, and data directories, point all brokers at the same controller, and set `min_isr_count: 2` on each. Start all three before registering a new topic. Use `acks=-1` after the followers have caught up. An insufficient ISR fails the publish, and a timeout after local append can leave a record behind. See the [storage guarantees](docs/storage-guarantees.md) for process restart, synced appends, and the checkpoint format.
 
 ## 5. Run the tests
 
@@ -122,4 +123,22 @@ Stop the broker and controller with Ctrl+C. Use `docker compose stop zookeeper` 
 
 See the [architecture, stabilization roadmap, and benchmark plan](docs/architecture.md) and the [changelog](CHANGELOG.md).
 
-See the [end-to-end baseline](docs/benchmarks/2026-12-13-local-baseline.md) and the [Locust saturation results and profiling notes](docs/benchmarks/2026-12-13-locust-saturation.md).
+## Benchmark highlights
+
+### Azure publish throughput and tail latency
+
+- **Best median throughput — 3,907 acknowledgements/s at 32 concurrent publishers**, with **21 ms p99** publish round-trip latency.
+- **Low-latency point — 2,092 acknowledgements/s at 8 publishers**, with **5 ms p99**.
+- **317,739 publish acknowledgements** across the Azure sweep with **zero Locust request failures**.
+
+Locust sent 1 KiB messages with `acks=1`. Each load level ran three times. The Azure broker and load generator shared one container.
+
+![Locust comparison of Azure and local throughput and p99 publish latency across 1 to 256 concurrent publishers](docs/benchmarks/locust-azure-local.png)
+
+### Verified end-to-end delivery
+
+The local async-client baseline verified **9,000 measured messages in order**. At 1 KiB it delivered a median **303 verified messages/s** with **52.15 ms producer-to-consumer p95**. A separate Azure run verified **3,000 measured 1 KiB messages in order**, with **50.64–51.01 ms producer-to-consumer p95** across three runs. Both checks used one producer and one consumer.
+
+![Local verified throughput and p95 publish and delivery latency for 128-byte, 1-KiB, and 64-KiB payloads](docs/benchmarks/local-performance.png)
+
+Reproduction commands, raw results, and CPU profiles are in the [end-to-end baseline](docs/benchmarks/2026-12-13-local-baseline.md) and the [Locust saturation report](docs/benchmarks/2026-12-13-locust-saturation.md).

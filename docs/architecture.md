@@ -47,4 +47,4 @@ See the [measured local baseline](benchmarks/2026-12-13-local-baseline.md) and u
 
 ## Next implementation slice
 
-Start with a storage recovery contract. Add a test that writes across two segment files, stops the broker process, reopens the same data directory, and verifies the exact payloads and exclusive offsets. Extend it with a partial final record and injected write or flush failure. Decide how committed offsets are persisted before implementing log reopening. Then add leader epochs and tests that fence stale leaders and keep topics unavailable when there is no provably safe replica. Capture a clean benchmark baseline after the correctness gates pass.
+Local segment recovery, synced appends, and their failure tests are described in the [storage guarantees](storage-guarantees.md). Next, persist a replicated commit boundary and add leader epochs. Test that stale leaders are fenced and topics stay unavailable when there is no provably safe replica. Automatic retention needs a deletion floor that is safe for both readers and lagging replicas.

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from time import time
 
@@ -14,11 +14,11 @@ class SegmentMeta:
     base_offset: int
     path: str
     state: SegmentState = SegmentState.ACTIVE
-    created_at: float = time()
+    created_at: float = field(default_factory=time)
     size: int = 0
 
-    def get_id(self) -> str:
-        return self.topic + str(self.base_offset)
+    def get_id(self) -> tuple[str, int]:
+        return self.topic, self.base_offset
     
     def get_filepath(self) -> str:
         return self.path

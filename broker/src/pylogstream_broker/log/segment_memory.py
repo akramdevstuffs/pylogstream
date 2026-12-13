@@ -7,7 +7,6 @@ import _io
 import threading
 import os
 from collections import OrderedDict
-from typing import OrderedDict, List
 from queue import SimpleQueue
 
 class AtomicInt:
@@ -101,27 +100,25 @@ class Entry:
                 set_sequential_hint(self.__mmap, self.__file_obj.fileno())
 
     def read_bytes(self, offset: int, length: int) -> bytes:
-        assert(self.__mv is not None)
-        return self.__mv[offset : offset+length].tobytes()
+        with self._lock:
+            assert self.__mv is not None
+            return self.__mv[offset:offset + length].tobytes()
 
-    
-    def write(self, offset: int, msg: bytes) -> None:
-        assert(self.__mv is not None)
-        assert(self.__capacity is not None)
+    def write(self, offset: int, msg: bytes | bytearray) -> None:
+        with self._lock:
+            assert self.__mv is not None and self.__capacity is not None
+            if not self.__mutable:
+                raise ValueError("Cannot write to a sealed segment")
+            required_capacity = offset + len(msg)
+            if required_capacity > self.__capacity:
+                self._increase_capacity_locked(required_capacity)
+            self.__mv[offset:required_capacity] = msg
 
-        if not self.__mutable:
-            raise Exception("Segment is not mutable, can't write")
-
-        required_capacity = offset+len(msg)
-        # Check capacity lock free
-        if required_capacity > self.__capacity:
-            self._increase_capacity_locked(required_capacity)
-        self.__mv[offset:required_capacity] = msg
-    
     def sync(self) -> None:
-        assert self.__mmap is not None and self.__file_obj is not None
-        self.__mmap.flush()
-        os.fsync(self.__file_obj.fileno())
+        with self._lock:
+            assert self.__mmap is not None and self.__file_obj is not None
+            self.__mmap.flush()
+            os.fsync(self.__file_obj.fileno())
 
     def release(self) -> None:
         # Not thread-safe
@@ -156,7 +153,7 @@ class Entry:
             new_mmap = mmap.mmap(self.__file_obj.fileno(), 0)
 
             # Hint the os for sequential reads
-            set_sequential_hint(self.__mmap, self.__file_obj.fileno())
+            set_sequential_hint(new_mmap, self.__file_obj.fileno())
 
             # Swap the memoryview
             self.__mv = memoryview(new_mmap)
@@ -180,7 +177,7 @@ class SegmentHandle:
     def read_bytes(self, offset:int, length: int) -> bytes:
         return self.__entry.read_bytes(offset, length)
     
-    def write(self, offset:int, msg:bytes):
+    def write(self, offset: int, msg: bytes | bytearray):
         return self.__entry.write(offset, msg)
     
     def sync(self) -> None:
@@ -217,7 +214,7 @@ class SegmentMemory:
         self.__policy = policy
 
         # We are following reverse order for LRU, that last element is Most Used
-        self.__cache: OrderedDict[str, Entry] = OrderedDict()
+        self.__cache: OrderedDict[tuple[str, int], Entry] = OrderedDict()
         self.__capacity:int = capacity
         # Use to protect access to __cache
         self.__cache_lock = threading.Lock()
@@ -246,7 +243,11 @@ class SegmentMemory:
             # Call the cleanup function 
             self.__cleanup_locked()
         # Load the resources
-        entry.load()
+        try:
+            entry.load()
+        except Exception:
+            self._release_entry(entry)
+            raise
 
         return SegmentHandle(self, entry)
     
@@ -267,7 +268,7 @@ class SegmentMemory:
         """A blocking method that wait untils refcount becomes 0 and release the resources"""
         key = meta.get_id()
         with self.__cache_lock:
-            entry = self.__cache[key]
+            entry = self.__cache.get(key)
             if entry is None:
                 return 
             self.__cache.pop(key, None)
@@ -288,7 +289,7 @@ class SegmentMemory:
     def try_evict(self, meta:SegmentMeta) -> bool:
         key = meta.get_id()
         with self.__cache_lock:
-            entry = self.__cache[key]
+            entry = self.__cache.get(key)
             if entry is None:
                 return True
             if(entry._refcount.get() > 0):

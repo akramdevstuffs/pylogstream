@@ -1,4 +1,4 @@
-from pylogstream_broker.log.segment import SegmentMeta, SegmentState
+from pylogstream_broker.log.segment import SegmentMeta
 import time
 
 class SegmentPolicy:
@@ -9,9 +9,9 @@ class SegmentPolicy:
         self.rollover_ms = rollover_ms
 
     def is_expired(self,segment: SegmentMeta, now: float) -> bool:
-        return now - segment.created_at > self.retension_ms
+        return (now - segment.created_at) * 1000 > self.retension_ms
 
     def should_rollover(self,meta: SegmentMeta, msg_size: int) -> bool:
-        if(time.time() - meta.created_at > self.rollover_ms):
+        if (time.time() - meta.created_at) * 1000 > self.rollover_ms:
             return True
         return meta.size + msg_size > self.max_segment_size

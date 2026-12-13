@@ -18,3 +18,9 @@
 - Add a client quickstart with a local cluster walkthrough, configuration reference, and acknowledgement examples.
 - Make topic registration try other broker addresses after failures and close every opened connection. Reject truncated record batches during protocol decoding.
 - Exercise sustained three-broker replication across segment rollover and leader loss. Verify the exact stream and both surviving replica logs with single-record and batched pulls.
+
+### Storage
+
+- Recover logical segment lengths and record offsets after a broker restart. Reject missing checkpoints and malformed records inside a saved boundary.
+- Add optional `log.sync_on_append` for synced data and checkpoint publication before local acknowledgement. Surface storage errors to waiting clients.
+- Preserve per-topic write order, checkpoint batches once per segment, and resolve pending writer requests during shutdown.

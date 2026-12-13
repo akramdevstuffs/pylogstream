@@ -123,3 +123,50 @@ async def test_writer_reports_storage_failure_and_continues(writer, log_manager,
         assert await asyncio.wait_for(callback, timeout=1) == 0
     finally:
         await writer.close()
+
+
+@pytest.mark.asyncio
+async def test_writer_keeps_one_flush_per_topic_in_flight(log_manager, monkeypatch):
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+    append = log_manager.append_batch
+
+    def pause_first(topic, records):
+        if records == [b"first"]:
+            started.set()
+            assert release.wait(5)
+        return append(topic, records)
+
+    monkeypatch.setattr(log_manager, "append_batch", pause_first)
+    writer = Writer(log_manager, WriterConfig(max_batch_size=1))
+    loop = asyncio.get_running_loop()
+    first, second = loop.create_future(), loop.create_future()
+    try:
+        writer.submit(WriteRequest("producer", "events", b"first", time.time(), first))
+        assert await asyncio.to_thread(started.wait, 2)
+        writer.submit(WriteRequest("producer", "events", b"second", time.time(), second))
+        try:
+            await asyncio.wait_for(asyncio.shield(second), timeout=0.05)
+            pytest.fail("The second append overtook the first")
+        except TimeoutError:
+            pass
+        release.set()
+        assert await asyncio.wait_for(asyncio.gather(first, second), timeout=2) == [0, 9]
+    finally:
+        release.set()
+        await writer.close()
+
+
+@pytest.mark.asyncio
+async def test_writer_close_rejects_batch_waiting_to_flush(log_manager):
+    from pylogstream_broker.log.error import LogError
+
+    writer = Writer(log_manager, WriterConfig(max_batch_wait=60))
+    pending = asyncio.get_running_loop().create_future()
+    writer.submit(WriteRequest("producer", "events", b"pending", time.time(), pending))
+    await asyncio.sleep(0)
+    await asyncio.wait_for(writer.close(), timeout=2)
+    with pytest.raises(LogError, match="Writer is closing"):
+        pending.result()

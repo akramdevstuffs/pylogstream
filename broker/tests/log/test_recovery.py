@@ -148,3 +148,40 @@ def test_failed_directory_sync_blocks_writes_until_recovery(tmp_path, monkeypatc
     reopened = LogManager(log_config)
     assert reopened.get_latest_offset("events") == 17
     assert reopened.append("events", b"retry") == 17
+
+
+def test_batch_preserves_offsets_across_rollover_and_recovery(tmp_path):
+    log = LogManager(config(tmp_path))
+    records = [b"first", b"second", b"third", b"", b"oversized" * 4, b"last"]
+    offsets = log.append_batch("events", records)
+    reopened = LogManager(config(tmp_path))
+    actual = []
+    cursor = 0
+    while cursor < reopened.get_latest_offset("events"):
+        result = reopened.read_bytes("events", cursor, 128)
+        start = cursor
+        for record, end in parse_records(result.data):
+            actual.append((start, record))
+            start = cursor + end
+        cursor = result.next_offset
+    assert actual == list(zip(offsets, records, strict=True))
+    assert len(list((tmp_path / "events").glob("*.end"))) == 4
+
+
+def test_segment_cache_keeps_ambiguous_topic_and_offset_keys_separate(tmp_path):
+    from dataclasses import replace
+
+    log = LogManager(replace(config(tmp_path), max_segment_size=10))
+    log.append("events1", b"other")
+    log.append("events", b"123456")
+    assert log.append("events", b"second") == 10
+
+    assert list(parse_records(log.read_bytes("events1", 0, 64).data)) == [(b"other", 9)]
+    assert list(parse_records(log.read_bytes("events", 10, 64).data)) == [(b"second", 10)]
+
+
+def test_reopen_topic_with_nested_name(tmp_path):
+    LogManager(config(tmp_path)).append("events/archive", b"first")
+    reopened = LogManager(config(tmp_path))
+    assert reopened.get_latest_offset("events/archive") == 9
+    assert reopened.append("events/archive", b"next") == 9

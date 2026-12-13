@@ -52,16 +52,22 @@ class LogWriter:
                 self._append_framed(topic, data)
             return expected_offset + len(data)
 
-    def _append_framed(self, topic: str, data: bytes) -> int:
+    def _current_segment(self, topic: str) -> SegmentMeta:
         if topic in self._failed_topics:
             raise LogStateError("Storage state requires reopening after a sync failure")
         try:
-            meta = self.__registry.get_segment(topic)
+            return self.__registry.get_segment(topic)
         except TopicDoesntExistsError:
-            meta = self.__registry.create_segment(topic, 0)
+            return self.__registry.create_segment(topic, 0)
+
+    def _append_framed(self, topic: str, data: bytes) -> int:
+        meta = self._current_segment(topic)
         if self.__policy.should_rollover(meta, len(data)) and meta.size:
-            meta = self._rollover(topic)
-        write_offset = meta.get_end_offset()
+            meta = self._rollover(meta)
+        self._commit_framed(meta, data)
+        return meta.get_end_offset()
+
+    def _commit_framed(self, meta: SegmentMeta, data: bytes | bytearray) -> None:
         file_offset = meta.get_file_end_offset()
         try:
             if file_offset == 0:
@@ -76,29 +82,33 @@ class LogWriter:
             if self._sync_on_append:
                 # A failed directory sync can leave the new marker visible on disk.
                 # Block appends until the registry is reconstructed from that marker.
-                self._failed_topics.add(topic)
+                self._failed_topics.add(meta.topic)
             raise
         self.__registry.advance_offset(meta, len(data))
-        return write_offset
 
-    def write_batch(self, topic: str, batch: list[bytes]):
+    def write_batch(self, topic: str, batch: list[bytes]) -> list[int]:
+        if not batch:
+            return []
         offsets = []
-        # TODO: Impletement batch writes to minimize syscall overhead
-        for msg in batch:
-            offset = self.write(topic, msg)
-            offsets.append(offset)
+        with self.get_writer_lock(topic):
+            meta = self._current_segment(topic)
+            framed = bytearray()
+            for payload in batch:
+                record_size = 4 + len(payload)
+                if (meta.size or framed) and self.__policy.should_rollover(
+                    meta, len(framed) + record_size
+                ):
+                    if framed:
+                        self._commit_framed(meta, framed)
+                        meta = self.__registry.get_segment(topic)
+                        framed.clear()
+                    meta = self._rollover(meta)
+                offsets.append(meta.get_end_offset() + len(framed))
+                framed.extend(len(payload).to_bytes(4, "big"))
+                framed.extend(payload)
+            self._commit_framed(meta, framed)
         return offsets
-    
-    def _rollover(self, topic: str) -> SegmentMeta:
-        """Close the active segment and open a new segment
-           Returns the new SegmentMeta
-        """
-        base_offset: int = 0
-        try:
-            meta = self.__registry.get_segment(topic)
-            self.__registry.progress_state(meta, SegmentState.SEALED)
-            base_offset = meta.get_end_offset()
-        except TopicDoesntExistsError:
-            pass
-        meta = self.__registry.create_segment(topic, base_offset)
-        return meta
+
+    def _rollover(self, meta: SegmentMeta) -> SegmentMeta:
+        self.__registry.progress_state(meta, SegmentState.SEALED)
+        return self.__registry.create_segment(meta.topic, meta.get_end_offset())
