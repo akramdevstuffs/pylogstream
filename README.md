@@ -121,3 +121,5 @@ python -m pytest tests/integration
 Stop the broker and controller with Ctrl+C. Use `docker compose stop zookeeper` to stop the ZooKeeper service from the example.
 
 See the [architecture, stabilization roadmap, and benchmark plan](docs/architecture.md) and the [changelog](CHANGELOG.md).
+
+See the [end-to-end baseline](docs/benchmarks/2026-12-13-local-baseline.md) and the [Locust saturation results and profiling notes](docs/benchmarks/2026-12-13-locust-saturation.md).

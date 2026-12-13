@@ -37,6 +37,8 @@ When no in-sync replica is available, keep the topic unavailable until a safe re
 
 ## Benchmark and profiling plan
 
+See the [measured local baseline](benchmarks/2026-12-13-local-baseline.md) and use the [run write-up template](benchmarks/run-template.md) after each completed or aborted session.
+
 - Use the current async client and pin the Git revision, Python version, machine, filesystem, broker settings, and warm-up duration. Save raw samples with the workload settings. Use the same machine and at least three repetitions per configuration before comparing revisions.
 - Measure log append and read independently with 128 B, 1 KiB, and 64 KiB records. Compare single writes and batches, warm and cold caches, and rollover. Capture bytes per second, p50/p95/p99 latency, allocations, and disk activity.
 - Compare one broker with `min_isr_count=1` and three brokers with `min_isr_count=2`. Vary producer concurrency, `acks=1/-1`, follower polling intervals, and fetch sizes on both sides of the 1 KiB copy/sendfile branch. Track producer latency, throughput, replica lag, ISR changes, CPU, and RSS.

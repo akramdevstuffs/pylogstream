@@ -1,0 +1,33 @@
+PyLogStream 1 KiB loopback cProfile summary
+
+         963800 function calls (960050 primitive calls) in 9.397 seconds
+
+   Ordered by: internal time
+   List reduced from 1956 to 25 due to restriction <25>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+    11347    2.219    0.000    2.219    0.000 {method 'poll' of 'select.epoll' objects}
+    11347    0.384    0.000   17.637    0.002 base_events.py:1910(_run_once)
+    11347    0.219    0.000    3.388    0.000 selectors.py:451(select)
+72894/72616    0.193    0.000    0.194    0.000 {built-in method builtins.len}
+3669/3520    0.179    0.000    0.172    0.000 {method 'send' of '_socket.socket' objects}
+    67409    0.175    0.000    0.175    0.000 {built-in method builtins.isinstance}
+    14329    0.137    0.000   13.291    0.001 {method 'run' of '_contextvars.Context' objects}
+    23531    0.123    0.000    0.241    0.000 base_events.py:734(time)
+    23618    0.118    0.000    0.118    0.000 {built-in method time.monotonic}
+     7876    0.117    0.000    0.231    0.000 streams.py:722(readexactly)
+     2720    0.109    0.000    1.778    0.001 broker.py:85(handle_client)
+    13593    0.108    0.000    0.161    0.000 events.py:36(__init__)
+    14329    0.105    0.000   13.399    0.001 events.py:86(_run)
+    19599    0.097    0.000    0.144    0.000 events.py:127(__lt__)
+     9126    0.092    0.000    0.207    0.000 base_events.py:814(_call_soon)
+     6406    0.088    0.000    0.911    0.000 tasks.py:472(wait_for)
+     4767    0.075    0.000    0.075    0.000 {method 'recv' of '_socket.socket' objects}
+     2567    0.071    0.000    0.135    0.000 parser.py:14(parse_packet_header)
+     8025    0.070    0.000    0.260    0.000 base_events.py:785(call_soon)
+     1272    0.069    0.000    0.523    0.000 __init__.py:378(_send_command)
+     4400    0.068    0.000    0.163    0.000 queues.py:149(get)
+    17033    0.065    0.000    0.068    0.000 {built-in method builtins.max}
+    25289    0.065    0.000    0.065    0.000 base_events.py:2005(get_debug)
+   1100/0    0.063    0.000    0.000          {method 'get' of '_queue.SimpleQueue' objects}
+     1284    0.061    0.000    0.137    0.000 encoder.py:174(encode_command)
