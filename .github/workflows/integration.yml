@@ -5,11 +5,13 @@ on:
     branches:
       - main
       - add-*
+      - codex/**
   pull_request:
 
 jobs:
   integration-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     strategy:
       matrix:
@@ -41,9 +43,8 @@ jobs:
 
       - name: Start Zookeeper
         run: |
-          docker compose up -d
-          sleep 5
+          docker compose up -d zookeeper
 
       - name: Run Integration Tests
         run: |
-          pytest -v -k "integration"
+          python -m pytest -v tests/integration

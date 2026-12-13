@@ -42,6 +42,7 @@ class ReplicaConfig:
     pool_wait:int = 1
     min_isr_count: int = 2
     max_isr_lag_ms: int = 10000
+    replication_ack_timeout: float = 10.0  # seconds
 
 @dataclass(frozen=True)
 class Config:

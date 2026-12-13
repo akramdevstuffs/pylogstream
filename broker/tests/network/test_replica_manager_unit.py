@@ -9,6 +9,7 @@ from pylogstream_protocol.response import TopicMetaDataResponse, TopicMetaDataLi
 @pytest.fixture
 def mock_log_manager():
     lm = Mock()
+    lm.get_latest_offset.return_value = 0
     return lm
 
 @pytest.fixture
@@ -51,8 +52,15 @@ async def test_replica_manager_metadata_follower(mock_log_manager, replica_confi
     rm = ReplicaManager(log_manager=mock_log_manager, config=replica_config)
 
     # Mock the ReplicaFetcher creation
+    connected = asyncio.Event()
     mock_fetcher = AsyncMock()
-    monkeypatch.setattr("pylogstream_broker.replication.manager.ReplicaFetcher.create", AsyncMock(return_value=mock_fetcher))
+    mock_fetcher.wait_stopped.side_effect = asyncio.Event().wait
+
+    async def connect(**kwargs):
+        connected.set()
+        return mock_fetcher
+
+    monkeypatch.setattr("pylogstream_broker.replication.manager.ReplicaFetcher.create", connect)
 
     meta = TopicMetaDataResponse(
         topic="test-topic2",
@@ -69,6 +77,7 @@ async def test_replica_manager_metadata_follower(mock_log_manager, replica_confi
     assert "test-topic2" in rm.topics
     state = rm.topics["test-topic2"]
     assert state.role == Role.FOLLOWER
+    await asyncio.wait_for(connected.wait(), timeout=1)
     assert state.leader is None
     assert state.fetcher is not None
 
@@ -141,3 +150,31 @@ async def test_replica_manager_apply_metadata_list(mock_log_manager, replica_con
     assert "topic-2" in rm.topics
 
     await rm.close_all()
+
+
+@pytest.mark.asyncio
+async def test_replica_manager_rejects_stale_removal_after_version_only_update(
+    mock_log_manager, replica_config
+):
+    from dataclasses import replace
+
+    manager = ReplicaManager(log_manager=mock_log_manager, config=replica_config)
+    meta = TopicMetaDataResponse(
+        topic="events",
+        leader_id=replica_config.id,
+        leader_addr="127.0.0.1",
+        leader_port=9092,
+        replica_list=[replica_config.id, "follower"],
+        version=1,
+    )
+
+    try:
+        await manager.apply_metadata(meta)
+        leader = manager.get_leader("events")
+        await manager.apply_metadata(replace(meta, version=3))
+        await manager.apply_metadata(replace(meta, replica_list=["follower"], version=2))
+
+        assert manager.get_leader("events") is leader
+        assert manager.topics["events"].version == 3
+    finally:
+        await manager.close_all()

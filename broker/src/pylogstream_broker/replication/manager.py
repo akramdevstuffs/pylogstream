@@ -1,3 +1,6 @@
+import logging
+
+from pylogstream_broker.replication.error import ReplicaError
 from pylogstream_broker.config import ReplicaConfig
 from pylogstream_broker.log.log_manager import LogManager
 from pylogstream_broker.replication.leader import ReplicaLeader
@@ -12,7 +15,7 @@ from enum import Enum
 from dataclasses import dataclass
 import asyncio
 from typing import Callable, Awaitable
-from collections import Counter
+logger = logging.getLogger(__name__)
 
 
 class Role(Enum):
@@ -62,10 +65,14 @@ class ReplicaManager:
         self.log_manager = log_manager
         self.on_isr_change = on_isr_change
 
-        self.update_isr_delay = self.config.max_isr_lag_ms / 2
+        self.update_isr_delay = min(0.1, self.config.max_isr_lag_ms / 2000)
 
     async def apply_metadata(self, meta: TopicMetaDataResponse):
         # Applies the new_metadata to the manager
+
+        old_state = self.topics.get(meta.topic)
+        if old_state is not None and meta.version <= old_state.version:
+            return
 
         #check if it's part of the replicas
         if self.broker_id not in meta.replica_list:
@@ -87,22 +94,12 @@ class ReplicaManager:
             version=meta.version
         )
 
-        if state.topic in self.topics:
-            # Topic already exists upgrade or downgrade
-            old_state = self.topics[state.topic]
-
-            # Check for metadata version is greater than old state else ignore
-            if meta.version <= old_state.version:
-                # There's no newer metadata
-                return
-
+        if old_state is not None:
             if state.compare_meta(old_state):
-                # There's no metadata change
+                old_state.version = state.version
                 return
-            
-            # Close all state
             await self._close_state(old_state)
-        
+
         # Update the state
         self.topics[state.topic] = state
 
@@ -171,21 +168,27 @@ class ReplicaManager:
             state.loop_task = asyncio.create_task(self._leader_loop(state))
 
         else:
-            try:
-                state.fetcher = await ReplicaFetcher.create(
-                    topic=state.topic,
-                    leader_addr=state.leader_addr,
-                    leader_port=state.leader_port,
-                    broker_id=self.broker_id,
-                    fetch_size=self.config.fetch_size,
-                    pool_wait=self.config.pool_wait,
-                    log_manager=self.log_manager
-                )
-                state.running = True
-            except Exception as e:
-                print(f"Error creating fetcher for topic {state.topic}: {e}")
+            state.running = True
+            state.loop_task = asyncio.create_task(self._follower_loop(state))
 
-    
+    async def _follower_loop(self, state: TopicState):
+        while state.running:
+            try:
+                async with asyncio.timeout(5):
+                    state.fetcher = await ReplicaFetcher.create(
+                        topic=state.topic,
+                        leader_addr=state.leader_addr,
+                        leader_port=state.leader_port,
+                        broker_id=self.broker_id,
+                        fetch_size=self.config.fetch_size,
+                        pool_wait=self.config.pool_wait,
+                        log_manager=self.log_manager,
+                    )
+                await state.fetcher.wait_stopped()
+            except (OSError, TimeoutError) as exc:
+                logger.warning("Follower connection for %s failed: %s", state.topic, exc)
+            await asyncio.sleep(self.config.pool_wait)
+
     async def _close_state(self, state: TopicState):
         state.running = False
         
@@ -227,13 +230,14 @@ class ReplicaManager:
         return True
 
     async def _leader_loop(self, state: TopicState):
-        while state.running and state.role == Role.LEADER:
+        published_isr = None
+        while state.running:
             assert state.leader is not None
-            old_isr = state.leader.in_sync_replica.copy()
             state.leader._update_isr()
-            if self.on_isr_change:
-                if Counter(old_isr) != Counter(state.leader.in_sync_replica):
-                    self.on_isr_change(state.topic, state.leader.in_sync_replica.copy())
+            current_isr = state.leader.in_sync_replica.copy()
+            if self.on_isr_change and current_isr != published_isr:
+                await self.on_isr_change(state.topic, current_isr)
+                published_isr = current_isr
             await asyncio.sleep(self.update_isr_delay)
 
     # --------------------------
@@ -245,11 +249,11 @@ class ReplicaManager:
 
         if state is None:
             # TODO: raise TopicNotFoundError and do proper error handling
-            raise Exception("Topic not found")
+            raise ReplicaError("Topic not found")
 
         if state.role != Role.LEADER:
             # TODO: raise suitable error and do proper error handling
-            raise Exception("Follower cannot serve replica fetch")
+            raise ReplicaError("Follower cannot serve replica fetch")
 
         assert state.leader is not None
         return state.leader.handle(cmd)

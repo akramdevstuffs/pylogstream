@@ -5,12 +5,12 @@ from pylogstream_protocol.encoder import encode_command, encode_response, encode
 from pylogstream_protocol import commands, response
 
 
-def round_trip_command(cmd, checksum_enable=False):
+def round_trip_command(cmd, checksum_enable=True):
     frame = encode_command(cmd, checksum_enable=checksum_enable)
     # Extract the framed payload produced by encode_frame
     from pylogstream_protocol.framer import PREFIX_SIZE, decode_length
     data = frame.header[PREFIX_SIZE:PREFIX_SIZE+decode_length(frame.header[:PREFIX_SIZE])]
-    return parse_command(data)
+    return parse_command(data, checksum_enable=checksum_enable)
 
 
 def round_trip_response(resp) -> tuple[response.Response, bytes|None]:
@@ -133,3 +133,11 @@ def test_isr_change_parse_and_response_roundtrip():
     assert isinstance(parsed, commands.ISRChangeCommand)
     assert parsed.topic == 'topic3'
     assert parsed.isr_list == ['node1', 'node2']
+
+def test_checksummed_publish_preserves_stored_record_format():
+    command = commands.PublishCommand("topic", b"with spaces", 1, True)
+    parsed = round_trip_command(command, checksum_enable=True)
+    from pylogstream_protocol.parser import decode_record
+
+    assert parsed.contains_checksum
+    assert decode_record(parsed.payload)[1] == "with spaces"

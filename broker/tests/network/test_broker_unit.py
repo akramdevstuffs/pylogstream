@@ -127,6 +127,8 @@ async def test_handle_client_registration(unit_broker):
     reader = AsyncMock()
     writer = AsyncMock()
     writer.get_extra_info = Mock(return_value=None)
+    writer.write = Mock()
+    writer.close = Mock()
 
     # Create REG command
     reg_cmd = cmd.RegisterCommand()
@@ -157,6 +159,8 @@ async def test_handle_client_ping(unit_broker):
     reader = AsyncMock()
     writer = AsyncMock()
     writer.get_extra_info = Mock(return_value=None)
+    writer.write = Mock()
+    writer.close = Mock()
 
     # Pre-register client
     ping_cmd = cmd.PingCommand()
@@ -193,6 +197,8 @@ async def test_handle_client_publish_and_pull(unit_broker, mock_dependencies):
     reader = AsyncMock()
     writer = AsyncMock()
     writer.get_extra_info = Mock(return_value=None)
+    writer.write = Mock()
+    writer.close = Mock()
 
     # Register
     reg_cmd = cmd.RegisterCommand()
@@ -238,6 +244,8 @@ async def test_handle_client_register_topic_with_controller(unit_broker):
     reader = AsyncMock()
     writer = AsyncMock()
     writer.get_extra_info = Mock(return_value=None)
+    writer.write = Mock()
+    writer.close = Mock()
 
     # Register topic command
     rgt_cmd = cmd.RegisterTopicCommand(topic="new-topic")

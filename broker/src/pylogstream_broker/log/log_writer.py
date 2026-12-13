@@ -22,34 +22,43 @@ class LogWriter:
         with self.__lock:
             return self.__writer_lock[topic]
     
-    def write(self,topic: str, data:bytes) -> int:
-        '''
-        Thread-safe, writes to the disk
-        
-        :param self: Description
-        :param topic: Topic
-        :type topic: str
-        :param data: Payload
-        :type data: bytes
-        :return: Offset where it's writen
-        :rtype: int
-        '''
-        lock = self.get_writer_lock(topic)
-        with lock:
-            try:
-                meta = self.__registry.get_segment(topic)
-            except TopicDoesntExistsError:
-                meta = self.__registry.create_segment(topic, 0)
-            required_size:int = 4 + len(data)
-            msg = len(data).to_bytes(4, 'big') + data
-            if(self.__policy.should_rollover(meta, required_size) and meta.size != 0):
-                meta = self._rollover(topic)
-            write_offset = meta.get_end_offset()
-            with self.__memory.acquire(meta) as handle:
-                handle.write(meta.get_file_end_offset(), msg)
-            self.__registry.advance_offset(meta, len(msg))
-            return write_offset
-    
+    def write(self, topic: str, data: bytes) -> int:
+        """Append a record and return its starting byte offset."""
+        record = len(data).to_bytes(4, "big") + data
+        with self.get_writer_lock(topic):
+            return self._append_framed(topic, record)
+
+    def write_replica_batch(self, topic: str, expected_offset: int, data: bytes) -> int:
+        """Append complete, already framed records and return the exclusive end offset."""
+        cursor = 0
+        while cursor < len(data):
+            if len(data) - cursor < 4:
+                raise ValueError("Incomplete replica record length")
+            size = int.from_bytes(data[cursor:cursor + 4], "big")
+            cursor += 4 + size
+            if cursor > len(data):
+                raise ValueError("Incomplete replica record payload")
+
+        with self.get_writer_lock(topic):
+            if self.__registry.get_latest_offset(topic) != expected_offset:
+                raise ValueError("Replica append offset differs from local log end")
+            if data:
+                self._append_framed(topic, data)
+            return expected_offset + len(data)
+
+    def _append_framed(self, topic: str, data: bytes) -> int:
+        try:
+            meta = self.__registry.get_segment(topic)
+        except TopicDoesntExistsError:
+            meta = self.__registry.create_segment(topic, 0)
+        if self.__policy.should_rollover(meta, len(data)) and meta.size:
+            meta = self._rollover(topic)
+        write_offset = meta.get_end_offset()
+        with self.__memory.acquire(meta) as handle:
+            handle.write(meta.get_file_end_offset(), data)
+        self.__registry.advance_offset(meta, len(data))
+        return write_offset
+
     def write_batch(self, topic: str, batch: list[bytes]):
         offsets = []
         # TODO: Impletement batch writes to minimize syscall overhead

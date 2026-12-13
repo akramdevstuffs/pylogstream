@@ -34,9 +34,12 @@ class LogManager:
     def read_bytes(self, topic, offset,size):
         return self._reader.read_bytes(topic, offset, size)
     
-    def append(self, topic,data): 
+    def append(self, topic, data):
         return self._writer.write(topic, data)
-    
+
+    def append_replica_batch(self, topic: str, expected_offset: int, data: bytes) -> int:
+        return self._writer.write_replica_batch(topic, expected_offset, data)
+
     def append_batch(self, topic, data: list[bytes]):
         return self._writer.write_batch(topic, data)
     

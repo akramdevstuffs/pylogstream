@@ -9,6 +9,43 @@ from typing import AsyncGenerator
 from .utility import get_free_port
 
 
+import pytest
+import socket
+import time
+from uuid import uuid4
+
+from kazoo.client import KazooClient
+
+
+@pytest.fixture(scope="session", autouse=True)
+def zookeeper_ready():
+    """Give the caller's ZooKeeper service time to accept connections."""
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", 2181), timeout=0.5):
+                return
+        except OSError:
+            time.sleep(0.25)
+    pytest.fail("ZooKeeper is unavailable on 127.0.0.1:2181. Run docker compose up -d zookeeper.")
+
+
+@pytest.fixture
+def zookeeper_hosts(zookeeper_ready):
+    hosts = "127.0.0.1:2181"
+    namespace = f"/pylogstream-test-{uuid4().hex}"
+    client = KazooClient(hosts=hosts)
+    client.start(timeout=5)
+    try:
+        client.ensure_path(namespace)
+        yield hosts + namespace
+    finally:
+        try:
+            client.delete(namespace, recursive=True)
+        finally:
+            client.stop()
+            client.close()
+
 
 from pylogstream_broker.config import ControllerAddress
 from pylogstream_controller.config import ControllerConfig
@@ -19,7 +56,8 @@ def make_broker_config(
         broker_port: int,
         controller_id: str = "test-controller",
         controller_port: int,
-        data_dir: str
+        data_dir: str,
+        min_isr_count: int = 2,
 ) -> Config:
     """Create an isolated broker config for testing."""
 
@@ -44,7 +82,7 @@ def make_broker_config(
                     init_segment_size= 16777216,    # 16MB
                     segment_size_inc= 16777216     # 16MB growth
         ),
-        replica=ReplicaConfig(id=broker_id)
+        replica=ReplicaConfig(id=broker_id, min_isr_count=min_isr_count)
     )
 
 def make_controller_config(
@@ -60,12 +98,11 @@ def make_controller_config(
         )
 
 @pytest_asyncio.fixture
-async def controller_factory() -> AsyncGenerator:
+async def controller_factory(zookeeper_hosts) -> AsyncGenerator:
     """
     Factory fixture to create multiple controllers with unique ports.
     """
     controllers = []
-    tasks = []
 
     async def _create_controller(count:int) -> list[ControllerServer]:
         for i in range(count):
@@ -75,7 +112,7 @@ async def controller_factory() -> AsyncGenerator:
                 port=free_port, 
                 replicas_per_topic=3, 
                 heartbeat_timeout=15.0, 
-                zk_hosts='127.0.0.1:2181', 
+                zk_hosts=zookeeper_hosts,
                 controller_id=f"test-controller-{free_port}"
                 )
             await controller.start()
@@ -113,7 +150,8 @@ async def broker(tmp_path, controller:ControllerServer) -> AsyncGenerator[Broker
         broker_port=broker_port,
         controller_id=controller.controller_id,
         controller_port=controller.port,
-        data_dir=str(data_dir)
+        data_dir=str(data_dir),
+        min_isr_count=1,
     )
 
     broker = Broker(config=config)

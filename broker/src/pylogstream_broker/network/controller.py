@@ -82,7 +82,7 @@ class ControllerConnection:
                 fut.cancel()
         self._pending_reads.clear()
 
-        self._conn_status_event.clear() 
+        self._conn_status_event.set()
         self._conn_disconnect_event.set()  
 
     @property
@@ -119,6 +119,7 @@ class ControllerConnection:
         if not self._connected:
             return  # Already disconnected, no need to handle again
         curr_id = self._connection_id
+        self._conn_status_event.clear()
         self._conn_disconnect_event.set()  # Signal that the connection is lost
         await self._wait_for_connection(stale_id=curr_id)
     
@@ -223,6 +224,8 @@ class ControllerConnection:
             return
         while True:
             await self._conn_status_event.wait()
+            if not self.connected:
+                return
             if self._connected and not self._reconnecting and self._connection_id > stale_id:
                 return
 

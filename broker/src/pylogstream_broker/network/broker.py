@@ -44,6 +44,8 @@ import uuid
 import time
 import contextlib
 
+from pylogstream_broker.replication.error import ReplicaError
+
 class Broker:
 
     def __init__(self, config: Config, log_manager: LogManager|None = None, writer: Writer|None = None, replica_manager: ReplicaManager|None = None):
@@ -111,19 +113,20 @@ class Broker:
             try:
                 command = parse_command(data, self.config.broker.checksum_enable)
             except ChecksumFailedError:
-                resp = ErrorResponse(code=400, message="Checksum failed")
-                await self._send_response(resp, writer)
+                await self._send_response(ErrorResponse(400, "Checksum failed"), writer)
                 break
             except UnknownCommandError:
-                resp = ErrorResponse(code=400, message="Unknown command")
-                await self._send_response(resp, writer)
+                await self._send_response(ErrorResponse(400, "Unknown command"), writer)
+                break
+            except (ValueError, IndexError):
+                await self._send_response(ErrorResponse(400, "Invalid command"), writer)
                 break
 
             if isinstance(command, ReplicaCommand):
                 try:
                     resp = self.__replica_manager.handle(command)
-                except Exception:
-                    # TODO: Implement error catching and give them to client
+                except (ReplicaError, ValueError) as exc:
+                    await self._send_response(ErrorResponse(409, str(exc)), writer, command)
                     break
                 if resp is not None:
                     await self._send_response(resp, writer, command)
@@ -141,7 +144,7 @@ class Broker:
                     resp = await self.controller.request_metadata(command.topic)
                     if resp is None:
                         resp = ErrorResponse(code=500, message="Failed to get metadata")
-                    await self._send_response(resp, writer)
+                    await self._send_response(resp, writer, command)
                 else:
                     resp = ErrorResponse(code=500, message="Controller not connected")
                     await self._send_response(resp, writer, command)
@@ -170,14 +173,17 @@ class Broker:
             # For setting offsets from clients side
             elif isinstance(command, CommitOffsetCommand):
                 payload = f"{time.time()} {client_id} {command.topic} {command.offset}".encode()
-                log_offset = await self._handle_write(client_id, command.topic, payload, command.acks)
+                try:
+                    await self._handle_write(client_id, command.topic, payload, command.acks)
+                except (ReplicaError, ValueError) as exc:
+                    await self._send_response(ErrorResponse(503, str(exc)), writer, command)
+                    continue
 
                 if command.acks == 0:
                     continue
                 resp = OffsetAckResponse(topic=command.topic, acks=command.acks, offset=command.offset)
                 await self._send_response(resp,writer, command)
             elif isinstance(command, PublishCommand):
-
                 try:
                     offset = await self._handle_write(
                         client_id=client_id,
@@ -185,6 +191,9 @@ class Broker:
                         payload=command.payload,
                         acks=command.acks
                     )
+                except ReplicaError as exc:
+                    await self._send_response(ErrorResponse(503, str(exc)), writer, command)
+                    continue
                 except ValueError:
                     err = ErrorResponse(code=400, message="Topic not found or not leader")
                     await self._send_response(err, writer, command)
@@ -192,15 +201,6 @@ class Broker:
                 if command.acks == 0 or offset is None:
                     continue
                 resp = PubAckResponse(topic=command.topic, offset=offset,acks=command.acks)
-                if command.acks == -1:
-                    # Wait for the offset to be replicated to all in-sync replicas
-                    try:
-                        leader = self.__replica_manager.get_leader(command.topic)
-                        await leader.wait_for_hw(offset)
-                    except Exception as e:
-                        err = ErrorResponse(code=500, message="Failed to get leader")
-                        await self._send_response(err, writer, command)
-                        continue
                 await self._send_response(resp,writer, command)
             # Heart beat from client
             elif isinstance(command, PingCommand):
@@ -232,6 +232,9 @@ class Broker:
             # TODO: modify the get_leader method to raise specific exception
             raise ValueError(f"Topic doesn't found")
 
+        if acks == -1 and not leader.can_acknowledge():
+            raise ReplicaError("Insufficient in-sync replicas")
+
         fut = None
 
         # Create future only if we need it
@@ -250,9 +253,12 @@ class Broker:
         await fut
         offset = fut.result()
         if acks == -1:
-            # Wait for the offset to be replicated to all in-sync replicas
-            if leader is not None:
-                await leader.wait_for_hw(offset)
+            end_offset = offset + 4 + len(payload)
+            committed = await leader.wait_for_hw(
+                end_offset, timeout=self.config.replica.replication_ack_timeout
+            )
+            if not committed or not leader.can_acknowledge(end_offset):
+                raise ReplicaError("Replication acknowledgement unavailable")
         return offset
         
     async def _push_message(self, cmd: PullCommand, writer: asyncio.StreamWriter):
@@ -340,6 +346,7 @@ class Broker:
 
     async def start_server(self):
 
+
         self.running = True
         if self.config.broker.controller_list:
             self.controller = await self._create_controller_connection()
@@ -365,6 +372,8 @@ class Broker:
             pass
     
     async def close(self) -> None:
+        if not self.running:
+            return
         self.running = False
         if self.controller:
             await self.controller.close()
@@ -372,11 +381,12 @@ class Broker:
 
         self.server.close()
 
-        for (task,writer) in self._client_tasks:
+        clients = list(self._client_tasks)
+        for task, writer in clients:
             writer.close()
             task.cancel()
         
-        for (task,_) in self._client_tasks:
+        for task, _ in clients:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 

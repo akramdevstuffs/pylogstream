@@ -3,7 +3,6 @@ from pylogstream_protocol.response import (
     ReplicaResponse, 
     ReplicaFetchBytesResponse, 
     ReplicaFetchFileResponse,
-    ReplicaFetchMmapResponse
 )
 from pylogstream_broker.replication.error import UnauthorisedReplica
 from pylogstream_broker.log.log_manager import LogManager
@@ -11,7 +10,7 @@ from pylogstream_broker.log.log_manager import LogManager
 from collections import defaultdict
 import time
 import asyncio
-import heapq
+from contextlib import suppress
 
 class ReplicaLeader:
 
@@ -39,7 +38,7 @@ class ReplicaLeader:
         self.log_manager = log_manager
 
         # Init the hw_water queue
-        self.hw_waiter_queue: list[tuple[int, asyncio.Future]] = []
+        self._hw_waiters: dict[asyncio.Future, int] = {}
 
         # On init first fetch the current Log End offset of leader
         self.replica_offset[id] = self.log_manager.get_latest_offset(self.topic)
@@ -48,7 +47,7 @@ class ReplicaLeader:
         self._high_watermark = self._compute_high_watermark()
 
         # Stores the last timestamp of a replica when it reached till LEO of leader
-        self.replica_last_caugthup: dict[str, float] = defaultdict(float)
+        self.replica_last_caught_up: dict[str, float] = defaultdict(float)
 
         self._refresh_hw_loop_task = asyncio.create_task(self._refresh_high_watermark_loop())
     
@@ -66,15 +65,29 @@ class ReplicaLeader:
         high_watermark = self.get_high_watermark()
 
         # Check if replica is completely replicated the leader
+        if not self.log_manager.get_start_offset(self.topic) <= cmd.offset <= log_end_offset:
+            raise ValueError("Replica fetch offset is outside the local log")
+        if cmd.size <= 0:
+            raise ValueError("Replica fetch size must be positive")
         if cmd.offset == log_end_offset:
-            self.replica_last_caugthup[cmd.replica_id] = time.time()
+            self.replica_last_caught_up[cmd.replica_id] = time.monotonic()
         
         # Commit the last fetched offset as processed by the replica
         self.replica_offset[cmd.replica_id] = cmd.offset
 
-        # Send by copying bytes if size is small
-        if(cmd.size <= 1024):
-            res = self.log_manager.read_bytes(cmd.topic,cmd.offset,cmd.size)
+        if cmd.offset == log_end_offset:
+            return ReplicaFetchBytesResponse(
+                cmd.topic,
+                log_end_offset,
+                high_watermark,
+                0,
+                b""
+            )
+
+        # Limit reads to the log end captured in the response header.
+        size = min(cmd.size, log_end_offset - cmd.offset)
+        if cmd.size <= 1024:
+            res = self.log_manager.read_bytes(cmd.topic, cmd.offset, size)
             return ReplicaFetchBytesResponse(
                 cmd.topic, 
                 log_end_offset,
@@ -83,7 +96,7 @@ class ReplicaLeader:
                 res.data
                 )
         else:
-            with self.log_manager.read(cmd.topic, cmd.offset, cmd.size) as res:
+            with self.log_manager.read(cmd.topic, cmd.offset, size) as res:
                 return ReplicaFetchFileResponse(
                     cmd.topic, 
                     log_end_offset,
@@ -94,29 +107,33 @@ class ReplicaLeader:
                     res.file_slice.batch_size
                 )
         
-    async def wait_for_hw(self, offset:int, timeout: float|None = None):
-        hw = self.get_high_watermark()
+    async def wait_for_hw(self, offset: int, timeout: float | None = None) -> bool:
+        if self.get_high_watermark() >= offset:
+            return True
 
-        if hw>=offset:
-            return
-        
-        fut = asyncio.get_running_loop().create_future()
-        heapq.heappush(self.hw_waiter_queue, (offset,fut))
+        future = asyncio.get_running_loop().create_future()
+        self._hw_waiters[future] = offset
         try:
-            await asyncio.wait_for(fut, timeout)
-            return fut.result()
-        except asyncio.TimeoutError:
-            # Remove the future from the queue if it times out
-            self.hw_waiter_queue.remove((offset, fut))
-            heapq.heapify(self.hw_waiter_queue)
+            return await asyncio.wait_for(future, timeout)
+        except TimeoutError:
             return False
-    
+        finally:
+            self._hw_waiters.pop(future, None)
+
     async def close(self) -> None:
         self._refresh_hw_loop_task.cancel()
-        # cleanup the waiter_queue
-        for offset, fut in self.hw_waiter_queue:
-            fut.set_exception(Exception("Leader is not available"))
-    
+        with suppress(asyncio.CancelledError):
+            await self._refresh_hw_loop_task
+        for future in self._hw_waiters:
+            if not future.done():
+                future.set_result(False)
+
+    def can_acknowledge(self, offset: int = 0) -> bool:
+        return len(self.in_sync_replica) >= self.min_isr_count and all(
+            replica == self.id or self.replica_offset[replica] >= offset
+            for replica in self.in_sync_replica
+        )
+
     def get_log_end_offset(self):
         return self.log_manager.get_latest_offset(self.topic)
     
@@ -134,8 +151,8 @@ class ReplicaLeader:
         """ An internal function to refresh the high watermark and notify waiters if it has increased """
         old_hw = self._high_watermark
         new_hw = self._compute_high_watermark()
-        self._high_watermark = new_hw
         if new_hw > old_hw:
+            self._high_watermark = new_hw
             self._notify_hw_waiters(new_hw)
             return True
         return False
@@ -144,11 +161,10 @@ class ReplicaLeader:
         return self._high_watermark
     
     def _notify_hw_waiters(self, high_watermark: int):
-        while  (len(self.hw_waiter_queue)>0 
-            and self.hw_waiter_queue[0][0] <= high_watermark):
-            offset, fut = heapq.heappop(self.hw_waiter_queue)
-            fut.set_result(True)
-    
+        for future, offset in self._hw_waiters.items():
+            if offset <= high_watermark and not future.done():
+                future.set_result(True)
+
     async def _refresh_high_watermark_loop(self):
         # An internal function to update highwatermark in a loop
         try:
@@ -159,34 +175,14 @@ class ReplicaLeader:
             return
 
     def _update_isr(self):
-        # An internal function: recompute ISR list
-        current_time = time.time()
-
-        # New list which initially only contains leader
-        new_isr_list = [self.id]
-
-        # how many more isr must be added
-        needed = max(0,self.min_isr_count - 1)
-
-        replica_list = self.replica_list.copy()
-        replica_list.remove(self.id)
-        # Sort replica_list by last caugthed up 
-        replica_list.sort(
-            key=lambda replica_id: current_time - self.replica_last_caugthup[replica_id],
-            reverse=True
-        )
-        # First include the minimum number of isr
-        while len(replica_list) and needed > 0:
-            needed -= 1
-            new_isr_list.append(replica_list[-1])
-            replica_list.pop()
-        # Add all the eligible replica's in isr
-        for replica_id in reversed(replica_list):
-            if (current_time - self.replica_last_caugthup[replica_id] 
-                    <= self.max_isr_lag_ms
-                ):
-                new_isr_list.append(replica_id)
-            else:
-                break
-        # Swap the isr_list
-        self.in_sync_replica = new_isr_list
+        now = time.monotonic()
+        max_lag = self.max_isr_lag_ms / 1000
+        self.in_sync_replica = [self.id]
+        for replica in self.replica_list:
+            if replica == self.id or replica not in self.replica_last_caught_up:
+                continue
+            if (
+                now - self.replica_last_caught_up[replica] <= max_lag
+                and self.replica_offset[replica] >= self._high_watermark
+            ):
+                self.in_sync_replica.append(replica)

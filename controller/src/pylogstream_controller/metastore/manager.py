@@ -135,7 +135,7 @@ class MetastoreManager:
             topic=topic_name,
             leader_id=leader,
             replica_list=replicas,
-            isr_list=replicas.copy(),
+            isr_list=[leader] if leader else [],
             version=1
         )
         await self.storage.add_topic(meta)

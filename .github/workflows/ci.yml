@@ -5,11 +5,13 @@ on:
     branches:
       - main
       - add-*
+      - codex/**
   pull_request:
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     strategy:
       matrix:
@@ -41,4 +43,4 @@ jobs:
 
       - name: Run tests
         run: |
-          pytest -v -k "not integration"
+          python -m pytest -v broker/tests protocol/tests controller/tests tests/unit
