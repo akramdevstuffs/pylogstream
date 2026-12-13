@@ -135,6 +135,14 @@ Locust sent 1 KiB messages with `acks=1`. Each load level ran three times. The A
 
 ![Locust comparison of Azure and local throughput and p99 publish latency across 1 to 256 concurrent publishers](docs/benchmarks/locust-azure-local.png)
 
+### Ten-broker Azure cluster
+
+**1,942.7 aggregate acknowledgements/s** at **480 concurrent publishers**, with **864.57 ms publish p99**. The sweep used 20 topics, three replicas per topic, and `acks=-1` on a shared two-vCPU Azure container.
+
+![Ten-broker Azure cluster throughput and publish p99 by publisher count](docs/benchmarks/azure-cluster.png)
+
+The three broker kill-and-rejoin cycles produced **21 failed or timed-out publish attempts**. The final audit found all **41,332 acknowledged IDs**, plus **3 duplicate records**. See the [cluster benchmark and fault report](docs/benchmarks/2026-12-13-azure-cluster.md).
+
 ### Verified end-to-end delivery
 
 The local async-client baseline verified **9,000 measured messages in order**. At 1 KiB it delivered a median **303 verified messages/s** with **52.15 ms producer-to-consumer p95**. A separate Azure run verified **3,000 measured 1 KiB messages in order**, with **50.64–51.01 ms producer-to-consumer p95** across three runs. Both checks used one producer and one consumer.

@@ -1,0 +1,223 @@
+{
+  "initial_and_fault": [
+    {
+      "phase": "topology",
+      "leaders": {
+        "broker-9": 2,
+        "broker-1": 2,
+        "broker-3": 2,
+        "broker-5": 2,
+        "broker-6": 2,
+        "broker-0": 2,
+        "broker-4": 2,
+        "broker-8": 2,
+        "broker-7": 2,
+        "broker-2": 2
+      },
+      "replication_factor": 3,
+      "min_isr": 2
+    },
+    {
+      "phase": "load-1",
+      "publishers": 20,
+      "topics": 20,
+      "acks": 1739,
+      "seconds_including_drain": 8.098,
+      "acks_per_second": 214.8,
+      "p99_ms": 205.23,
+      "failures": 0,
+      "failure_types": {}
+    },
+    {
+      "phase": "load-4",
+      "publishers": 80,
+      "topics": 20,
+      "acks": 5650,
+      "seconds_including_drain": 8.093,
+      "acks_per_second": 698.2,
+      "p99_ms": 303.83,
+      "failures": 0,
+      "failure_types": {}
+    },
+    {
+      "phase": "load-12",
+      "publishers": 240,
+      "topics": 20,
+      "acks": 11772,
+      "seconds_including_drain": 8.276,
+      "acks_per_second": 1422.4,
+      "p99_ms": 373.75,
+      "failures": 0,
+      "failure_types": {}
+    },
+    {
+      "phase": "load-24",
+      "publishers": 480,
+      "topics": 20,
+      "acks": 16120,
+      "seconds_including_drain": 8.298,
+      "acks_per_second": 1942.7,
+      "p99_ms": 864.57,
+      "failures": 0,
+      "failure_types": {}
+    },
+    {
+      "phase": "pre_fault_audit",
+      "missing_acknowledged": 0,
+      "duplicates": 0,
+      "unique_records_observed": 35281,
+      "read_gaps": 0,
+      "reordered": 0,
+      "malformed": 0,
+      "scan_errors": []
+    },
+    {
+      "phase": "fault",
+      "publishers": 20,
+      "topics": 20,
+      "acks": 6051,
+      "seconds_including_drain": 36.245,
+      "acks_per_second": 166.9,
+      "p99_ms": 255.63,
+      "failures": 21,
+      "failure_types": {
+        "RuntimeError: Publish failed (503): Replication acknowledgement unavailable": 7,
+        "RuntimeError: Publish failed (503): Insufficient in-sync replicas": 7,
+        "TimeoutError: ": 7
+      },
+      "events": [
+        {
+          "killed": "broker-1",
+          "affected_leaders": 2,
+          "old_assignments": 6,
+          "prior_isr_assignments_restored": 0,
+          "election_seconds": 0.027,
+          "registered_again_seconds": 2.485,
+          "full_isr": true
+        },
+        {
+          "killed": "broker-0",
+          "affected_leaders": 2,
+          "old_assignments": 6,
+          "prior_isr_assignments_restored": 0,
+          "election_seconds": 0.034,
+          "registered_again_seconds": 2.493,
+          "full_isr": true
+        },
+        {
+          "killed": "broker-6",
+          "affected_leaders": 3,
+          "old_assignments": 5,
+          "prior_isr_assignments_restored": 0,
+          "election_seconds": 0.041,
+          "registered_again_seconds": 2.512,
+          "full_isr": true
+        }
+      ]
+    },
+    {
+      "phase": "post_fault_audit",
+      "missing_acknowledged": 0,
+      "duplicates": 3,
+      "unique_records_observed": 41345,
+      "read_gaps": 0,
+      "reordered": 0,
+      "malformed": 0,
+      "scan_errors": []
+    }
+  ],
+  "shared_bootstrap_extension": [
+    {
+      "phase": "topology",
+      "leaders": {
+        "broker-9": 2,
+        "broker-1": 2,
+        "broker-3": 2,
+        "broker-5": 2,
+        "broker-6": 2,
+        "broker-0": 2,
+        "broker-4": 2,
+        "broker-8": 2,
+        "broker-7": 2,
+        "broker-2": 2
+      },
+      "replication_factor": 3,
+      "min_isr": 2
+    },
+    {
+      "phase": "load-24",
+      "publishers": 480,
+      "topics": 20,
+      "acks": 13431,
+      "seconds_including_drain": 10.289,
+      "acks_per_second": 1305.4,
+      "p99_ms": 706.9,
+      "failures": 0,
+      "failure_types": {}
+    },
+    {
+      "phase": "load-36",
+      "publishers": 720,
+      "topics": 20,
+      "acks": 16963,
+      "seconds_including_drain": 10.294,
+      "acks_per_second": 1647.9,
+      "p99_ms": 648.09,
+      "failures": 0,
+      "failure_types": {}
+    },
+    {
+      "phase": "load-48",
+      "publishers": 960,
+      "topics": 20,
+      "acks": 20763,
+      "seconds_including_drain": 11.62,
+      "acks_per_second": 1786.9,
+      "p99_ms": 724.8,
+      "failures": 0,
+      "failure_types": {}
+    },
+    {
+      "phase": "startup_failure",
+      "publishers": 1280,
+      "timeout_seconds": 60,
+      "exit_code": 1
+    }
+  ],
+  "balanced_bootstrap_extension": [
+    {
+      "phase": "topology",
+      "leaders": {
+        "broker-9": 2,
+        "broker-1": 2,
+        "broker-3": 2,
+        "broker-5": 2,
+        "broker-6": 2,
+        "broker-0": 2,
+        "broker-4": 2,
+        "broker-8": 2,
+        "broker-7": 2,
+        "broker-2": 2
+      },
+      "replication_factor": 3,
+      "min_isr": 2
+    },
+    {
+      "phase": "load-48",
+      "publishers": 960,
+      "topics": 20,
+      "acks": 16428,
+      "seconds_including_drain": 10.28,
+      "acks_per_second": 1598.1,
+      "p99_ms": 1339.53,
+      "failures": 0,
+      "failure_types": {}
+    },
+    {
+      "phase": "startup_failure",
+      "publishers": 1280,
+      "timeout_seconds": 60,
+      "exit_code": 1
+    }
+  ]
+}
