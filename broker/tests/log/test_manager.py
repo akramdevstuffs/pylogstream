@@ -2,7 +2,10 @@ import pytest
 from pylogstream_broker.log.log_manager import LogManager, TopicDoesntExistsError
 from pylogstream_broker.config import LogConfig
 import threading
-import time
+from dataclasses import replace
+from types import SimpleNamespace
+
+from pylogstream_broker.log.segment import SegmentMeta
 
 @pytest.fixture
 def log_config(tmp_path):
@@ -101,30 +104,21 @@ def test_log_manager_rollover_concurrent(log_manager):
         offset = result.next_offset
     assert read_data == (len(data).to_bytes(4, 'big') + data) * 5 * 11
 
-def test_log_manager_rollover_ms(log_config):
-    new_log_config = LogConfig(
-        log_dir=log_config.log_dir,
-        segment_cache_size=log_config.segment_cache_size,
-        init_segment_size=log_config.init_segment_size,
-        segment_size_inc=log_config.segment_size_inc,
-        max_segment_size=log_config.max_segment_size,
-        retension_ms=log_config.retension_ms,
-        rollover_ms=1000 # 1 second
-    )
-    log_manager = LogManager(new_log_config)
-    topic = "test-topic-retension"
-    log_manager.create_topic(topic)
-    data = b"C" * (1024 * 1024) # 1 MB of data
-    log_manager.append(topic, data)
-    assert log_manager.get_latest_offset(topic) == 4 + len(data)
-    # Wait for 2 seconds to trigger retension
-    time.sleep(2)
-    read_data = log_manager.read_bytes(topic, 0, 4*(4 + len(data)))
-    # After rollover, we will only get 1 MB data
-    assert read_data.data == (len(data).to_bytes(4, 'big') + data)
-    assert read_data.next_offset == 4 + len(data)
+def test_log_manager_rollover_ms(log_config, monkeypatch):
+    log = LogManager(replace(log_config, rollover_ms=1000))
+    topic = "events"
+    assert log.append(topic, b"first") == 0
+    created_at = log._registry.get_segment(topic).created_at
+    clock = SimpleNamespace(time=lambda: created_at + 1.01)
+    monkeypatch.setattr("pylogstream_broker.log.segment_policy.time", clock)
+
+    assert log.append(topic, b"next") == 9
+    assert log.read_bytes(topic, 0, 64).data == b"\x00\x00\x00\x05first"
+    assert log.read_bytes(topic, 9, 64).data == b"\x00\x00\x00\x04next"
 
 
-def test_log_manager_retension(log_config):
-    # TODO: After retension service is implemented, test the retension here
-    pass
+def test_log_retention_policy_uses_milliseconds(log_config):
+    log = LogManager(replace(log_config, retension_ms=1000))
+    segment = SegmentMeta("events", 0, "unused", created_at=100.0)
+    assert not log.policy.is_expired(segment, 101.0)
+    assert log.policy.is_expired(segment, 101.01)

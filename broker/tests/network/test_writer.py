@@ -170,3 +170,22 @@ async def test_writer_close_rejects_batch_waiting_to_flush(log_manager):
     await asyncio.wait_for(writer.close(), timeout=2)
     with pytest.raises(LogError, match="Writer is closing"):
         pending.result()
+
+
+@pytest.mark.asyncio
+async def test_writer_batches_ready_requests_after_deadline(log_manager, monkeypatch):
+    from unittest.mock import Mock
+
+    append = Mock(wraps=log_manager.append_batch)
+    monkeypatch.setattr(log_manager, "append_batch", append)
+    writer = Writer(log_manager, WriterConfig())
+    loop = asyncio.get_running_loop()
+    callbacks = [loop.create_future() for _ in range(3)]
+    submitted_at = time.time() - 1
+    try:
+        for data, callback in zip([b"one", b"two", b"three"], callbacks, strict=True):
+            writer.submit(WriteRequest("producer", "events", data, submitted_at, callback))
+        assert await asyncio.wait_for(asyncio.gather(*callbacks), timeout=2) == [0, 7, 14]
+        append.assert_called_once_with("events", [b"one", b"two", b"three"])
+    finally:
+        await writer.close()

@@ -68,14 +68,19 @@ class Writer:
             size = len(first.data)
             deadline = first.created_at + self.config.max_batch_wait
             while len(batch) < self.config.max_batch_size and size < self.config.max_batch_bytes:
-                remaining = deadline - time.time()
-                if remaining <= 0:
-                    break
                 try:
-                    async with asyncio.timeout(remaining):
-                        request = await queue.get()
-                except TimeoutError:
-                    break
+                    # The deadline limits waiting for new work. Requests already
+                    # queued can still be included without adding that wait.
+                    request = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    remaining = deadline - time.time()
+                    if remaining <= 0:
+                        break
+                    try:
+                        async with asyncio.timeout(remaining):
+                            request = await queue.get()
+                    except TimeoutError:
+                        break
                 if request is None:
                     self._fail_batch(batch, "Writer is closing")
                     return
