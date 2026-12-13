@@ -1,11 +1,11 @@
-import time
+from pathlib import Path
 from pylogstream_broker.log.segment import SegmentMeta, SegmentState
 from typing import Dict,List
-from pylogstream_broker.log.error import IllegalTransitionError, TopicDoesntExistsError
+from pylogstream_broker.log.error import IllegalTransitionError, LogStateError, TopicDoesntExistsError
+from pylogstream_broker.log.segment_checkpoint import read_checkpoint
 
 from bisect import bisect_left
 import threading
-from collections import defaultdict
 
 class SegmentRegistry:
     """ A dumb class who owns SegmentMeta and keeps the registry (thread-safe)"""
@@ -23,6 +23,35 @@ class SegmentRegistry:
         self.__locks: Dict[str, threading.RLock] = dict()
         self.__lock = threading.RLock() # Lock for creating new topic registry and locks
     
+    def recover(self) -> None:
+        """Load segment metadata before readers or writers are started."""
+        root = Path(self.log_dir)
+        if not root.exists():
+            return
+        for directory in root.iterdir():
+            if not directory.is_dir():
+                continue
+            files = sorted(
+                path for path in directory.glob("*.log")
+                if len(path.stem) == 20 and path.stem.isascii() and path.stem.isdecimal()
+            )
+            segments = []
+            for index, path in enumerate(files):
+                size = read_checkpoint(path)
+                info = path.stat()
+                base_offset = int(path.stem)
+                if size > info.st_size:
+                    raise LogStateError(f"Logical end exceeds file capacity for {path}")
+                if segments and segments[-1].get_end_offset() != base_offset:
+                    raise LogStateError(f"Non-contiguous segments for {directory.name}")
+                segments.append(SegmentMeta(
+                    topic=directory.name, base_offset=base_offset, path=str(path), size=size,
+                    created_at=info.st_mtime,
+                    state=SegmentState.ACTIVE if index == len(files) - 1 else SegmentState.SEALED,
+                ))
+            if segments:
+                self.__registry[directory.name] = segments
+
     def _get_lock(self, topic:str) -> threading.RLock:
         with self.__lock:
             if self.__locks.get(topic) is None:

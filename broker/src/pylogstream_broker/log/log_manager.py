@@ -10,13 +10,14 @@ class LogManager:
     def __init__(self, config: LogConfig):
         self.config = config
         self.policy = SegmentPolicy(config.retension_ms, config.rollover_ms, config.max_segment_size)
+        self._registry = SegmentRegistry(config.log_dir)
+        self._registry.recover()
         self._memory = SegmentMemory(
             config.segment_cache_size, 
             config.init_segment_size, 
             config.segment_size_inc,
             self.policy
             )
-        self._registry = SegmentRegistry(config.log_dir)
         self._reader = LogReader(self._registry, self._memory)
         self._writer = LogWriter(self._registry, self._memory, self.policy)
     

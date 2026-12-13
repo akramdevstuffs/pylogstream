@@ -1,6 +1,7 @@
 from pylogstream_broker.log.segment_registry import SegmentRegistry, SegmentMeta, SegmentState
 from pylogstream_broker.log.segment_memory import SegmentMemory
 from pylogstream_broker.log.error import TopicDoesntExistsError
+from pylogstream_broker.log.segment_checkpoint import write_checkpoint
 from pylogstream_broker.log.segment_policy import SegmentPolicy
 from collections import defaultdict
 import threading
@@ -54,8 +55,13 @@ class LogWriter:
         if self.__policy.should_rollover(meta, len(data)) and meta.size:
             meta = self._rollover(topic)
         write_offset = meta.get_end_offset()
+        file_offset = meta.get_file_end_offset()
+        if file_offset == 0:
+            # Initialize the checkpoint before the mmap can create a segment file.
+            write_checkpoint(meta.path, 0)
         with self.__memory.acquire(meta) as handle:
-            handle.write(meta.get_file_end_offset(), data)
+            handle.write(file_offset, data)
+        write_checkpoint(meta.path, file_offset + len(data))
         self.__registry.advance_offset(meta, len(data))
         return write_offset
 
