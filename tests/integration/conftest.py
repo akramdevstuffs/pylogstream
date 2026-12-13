@@ -1,6 +1,7 @@
 from pylogstream_protocol.encoder import encode_command
 import pytest_asyncio
 import asyncio
+from dataclasses import replace
 from pylogstream_broker.config import Config, BrokerConfig, LogConfig, ReplicaConfig, WriterConfig
 from pylogstream_broker.network.broker import Broker
 from pylogstream_controller.server import ControllerServer
@@ -178,7 +179,9 @@ async def broker_factory(tmp_path, controller) -> AsyncGenerator:
     brokers = []
     tasks = []
 
-    async def _create_broker(count:int) -> list[Broker]:
+    async def _create_broker(
+        count: int, *, fetch_size: int | None = None, segment_size: int | None = None
+    ) -> list[Broker]:
         for i in range(count):
             free_port = get_free_port()
             broker_id = f"broker-{free_port}"
@@ -193,6 +196,14 @@ async def broker_factory(tmp_path, controller) -> AsyncGenerator:
                 controller_port=controller.port,
                 data_dir=str(data_dir)
             )
+
+            if fetch_size is not None:
+                config = replace(config, replica=replace(config.replica, fetch_size=fetch_size))
+            if segment_size is not None:
+                config = replace(config, log=replace(
+                    config.log, max_segment_size=segment_size, init_segment_size=segment_size,
+                    segment_size_inc=segment_size,
+                ))
 
             broker = Broker(config=config)
             task = asyncio.create_task(broker.start_server())

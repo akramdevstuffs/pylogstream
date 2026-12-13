@@ -17,3 +17,4 @@
 
 - Add a client quickstart with a local cluster walkthrough, configuration reference, and acknowledgement examples.
 - Make topic registration try other broker addresses after failures and close every opened connection. Reject truncated record batches during protocol decoding.
+- Exercise sustained three-broker replication across segment rollover and leader loss. Verify the exact stream and both surviving replica logs with single-record and batched pulls.
