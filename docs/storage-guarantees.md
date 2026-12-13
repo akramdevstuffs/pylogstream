@@ -26,3 +26,5 @@ A failed sync returns a storage error and blocks further writes to that topic un
 The writer has one in-flight batch per topic. It writes consecutive records into each segment under the topic lock and checkpoints once per segment chunk. A request completed before shutdown retains its result. An in-flight batch finishes, while queued and collected requests receive an explicit shutdown error. A batch that spans segments may have persisted a prefix before a later segment fails. Retrying an unacknowledged batch can therefore duplicate records.
 
 Each data directory belongs to one broker process. Automatic retention, deletion safety, and durable replicated commit recovery remain follow-up work.
+
+The [checkpoint benchmark](benchmarks/2026-12-13-storage-checkpoints.md) preserves the previous baseline, the initial batching regression, and the result after fixing it.
