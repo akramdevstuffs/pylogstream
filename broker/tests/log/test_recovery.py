@@ -75,3 +75,76 @@ def test_recovery_rejects_legacy_segments_without_a_checkpoint(tmp_path):
     segment.with_suffix(".end").unlink()
     with pytest.raises(LogStateError, match="Missing logical end checkpoint"):
         LogManager(config(tmp_path))
+
+
+def test_durable_append_syncs_data_before_publishing_checkpoint(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from pylogstream_broker.log import log_writer, segment_memory
+
+    log_config = replace(config(tmp_path), sync_on_append=True)
+    log = LogManager(log_config)
+    actions = []
+    sync = segment_memory.SegmentHandle.sync
+    checkpoint = log_writer.write_checkpoint
+
+    def record_sync(handle):
+        sync(handle)
+        actions.append("data")
+
+    def record_checkpoint(path, size, *, sync):
+        assert sync
+        checkpoint(path, size, sync=sync)
+        actions.append(("checkpoint", size))
+
+    monkeypatch.setattr(segment_memory.SegmentHandle, "sync", record_sync)
+    monkeypatch.setattr(log_writer, "write_checkpoint", record_checkpoint)
+    assert log.append("events", b"first") == 0
+    assert actions == [("checkpoint", 0), "data", ("checkpoint", 9)]
+    assert LogManager(log_config).get_latest_offset("events") == 9
+
+
+def test_failed_data_sync_does_not_advance_readable_end(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from pylogstream_broker.log.segment_memory import SegmentHandle
+
+    log_config = replace(config(tmp_path), sync_on_append=True)
+    log = LogManager(log_config)
+    log.append("events", b"first")
+
+    def fail_sync(handle):
+        raise OSError("injected data sync failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SegmentHandle, "sync", fail_sync)
+        with pytest.raises(OSError, match="injected data sync failure"):
+            log.append("events", b"failed")
+        assert log.get_latest_offset("events") == 9
+        with pytest.raises(LogStateError, match="reopening"):
+            log.append("events", b"retry")
+    reopened = LogManager(log_config)
+    assert reopened.get_latest_offset("events") == 9
+    assert reopened.append("events", b"retry") == 9
+
+
+def test_failed_directory_sync_blocks_writes_until_recovery(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from pylogstream_broker.log import segment_checkpoint
+
+    log_config = replace(config(tmp_path), sync_on_append=True)
+    log = LogManager(log_config)
+    log.append("events", b"first")
+
+    def fail_sync(path):
+        raise OSError("injected directory sync failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(segment_checkpoint, "sync_directory", fail_sync)
+        with pytest.raises(OSError, match="injected directory sync failure"):
+            log.append("events", b"next")
+        assert log.get_latest_offset("events") == 9
+        with pytest.raises(LogStateError, match="reopening"):
+            log.append("events", b"retry")
+
+    reopened = LogManager(log_config)
+    assert reopened.get_latest_offset("events") == 17
+    assert reopened.append("events", b"retry") == 17

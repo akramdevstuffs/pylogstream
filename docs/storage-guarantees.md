@@ -14,3 +14,9 @@ Replicated commit recovery and leader fencing require a separate controller and 
 ## Recovery format
 
 Each `.log` file is paired with an `.end` file containing its logical length as an unsigned eight-byte big-endian integer. Recovery validates committed record boundaries and adjacency between segments. Bytes past the checkpoint are outside the readable log and may be overwritten by the next append. An older segment directory without checkpoints is rejected at startup. Use a new data directory when upgrading from a version without checkpoints.
+
+## Acknowledgements and sync
+
+With the default `log.sync_on_append: false`, a successful append updates the checkpoint for process restart. It does not promise survival of a host crash or power loss. Set `log.sync_on_append: true` on a supported Linux filesystem to flush the mmap and fsync the segment before atomically replacing and syncing its checkpoint. The broker acknowledges a successful local append after those operations complete. Apply the setting to each broker whose replica you want synced. This setting provides a local durability boundary. Leader election and the replicated commit boundary have separate recovery requirements.
+
+A failed sync returns a storage error and blocks further writes to that topic until the log is reopened. If the directory sync fails after checkpoint replacement, the final outcome of that append is uncertain. Recovery follows the checkpoint found on disk. The tests exercise ordering and injected failures. They do not simulate physical power loss.

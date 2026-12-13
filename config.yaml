@@ -34,6 +34,7 @@ log:
   init_segment_size: 16777216    # 16MB
   segment_size_inc: 16777216     # 16MB growth
   segment_cache_size: 100
+  sync_on_append: false
 
   cleaner_service_interval: 2.0
   flush_service_interval: 2.0

@@ -1,7 +1,10 @@
+from pathlib import Path
+
 from pylogstream_broker.config import LogConfig
 from pylogstream_broker.log.segment_policy import SegmentPolicy
 from pylogstream_broker.log.segment_memory import SegmentMemory
 from pylogstream_broker.log.segment_registry import SegmentRegistry
+from pylogstream_broker.log.segment_checkpoint import ensure_directory
 from pylogstream_broker.log.log_reader import LogReader
 from pylogstream_broker.log.log_writer import LogWriter
 from pylogstream_broker.log.error import TopicDoesntExistsError
@@ -10,6 +13,8 @@ class LogManager:
     def __init__(self, config: LogConfig):
         self.config = config
         self.policy = SegmentPolicy(config.retension_ms, config.rollover_ms, config.max_segment_size)
+        if config.sync_on_append:
+            ensure_directory(Path(config.log_dir).resolve())
         self._registry = SegmentRegistry(config.log_dir)
         self._registry.recover()
         self._memory = SegmentMemory(
@@ -19,7 +24,7 @@ class LogManager:
             self.policy
             )
         self._reader = LogReader(self._registry, self._memory)
-        self._writer = LogWriter(self._registry, self._memory, self.policy)
+        self._writer = LogWriter(self._registry, self._memory, self.policy, sync_on_append=config.sync_on_append)
     
     def create_topic(self, topic):
         try:

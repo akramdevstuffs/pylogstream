@@ -1,6 +1,7 @@
 import asyncio
 import logging
 
+from pylogstream_broker.log.error import LogError
 from pylogstream_broker.log.log_manager import LogManager
 from pylogstream_protocol.commands import ReplicaFetchCommand
 from pylogstream_protocol.encoder import encode_command
@@ -77,7 +78,7 @@ class ReplicaFetcher:
                 self.log_end_offset = await asyncio.to_thread(
                     self.log_manager.append_replica_batch, self.topic, self.log_end_offset, data
                 )
-        except (EOFError, ConnectionError, ValueError):
+        except (EOFError, OSError, LogError, ValueError):
             if not self._stop.is_set():
                 logger.exception("Replica fetch stopped for topic %s", self.topic)
         finally:

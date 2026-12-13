@@ -12,6 +12,7 @@ class LogConfig:
     segment_cache_size: int = 100
     cleaner_service_interval: float = 2.0
     flush_service_interval: float = 2.0
+    sync_on_append: bool = False
 
 @dataclass(frozen=True)
 class WriterConfig:

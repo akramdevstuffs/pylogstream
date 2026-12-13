@@ -118,6 +118,11 @@ class Entry:
             self._increase_capacity_locked(required_capacity)
         self.__mv[offset:required_capacity] = msg
     
+    def sync(self) -> None:
+        assert self.__mmap is not None and self.__file_obj is not None
+        self.__mmap.flush()
+        os.fsync(self.__file_obj.fileno())
+
     def release(self) -> None:
         # Not thread-safe
         if self.__mv is not None:
@@ -178,6 +183,9 @@ class SegmentHandle:
     def write(self, offset:int, msg:bytes):
         return self.__entry.write(offset, msg)
     
+    def sync(self) -> None:
+        self.__entry.sync()
+
     def release(self):
         '''Call to release the resources'''
         self.__memory._release_entry(self.__entry)

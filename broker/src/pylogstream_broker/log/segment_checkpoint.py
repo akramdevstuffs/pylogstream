@@ -10,13 +10,38 @@ def checkpoint_path(segment_path: str | Path) -> Path:
     return Path(segment_path).with_suffix(".end")
 
 
-def write_checkpoint(segment_path: str | Path, size: int) -> None:
+def sync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def ensure_directory(path: Path) -> None:
+    """Create directories and persist their names from the top down."""
+    if path.is_dir():
+        return
+    ensure_directory(path.parent)
+    path.mkdir(exist_ok=True)
+    sync_directory(path.parent)
+
+
+def write_checkpoint(segment_path: str | Path, size: int, *, sync: bool = False) -> None:
     path = checkpoint_path(segment_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if sync:
+        ensure_directory(path.parent)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".end.tmp")
     with temporary.open("wb") as stream:
         stream.write(size.to_bytes(8, "big"))
+        if sync:
+            stream.flush()
+            os.fsync(stream.fileno())
     os.replace(temporary, path)
+    if sync:
+        sync_directory(path.parent)
 
 
 def read_checkpoint(segment_path: Path) -> int:
